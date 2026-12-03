@@ -1,6 +1,7 @@
 import { NewsSlide, AvatarSettings, BroadcastSettings, CreditsSettings } from '../types/news';
 import { lipSyncEngine } from './audioLipSync';
 import { AVATAR_PROFILES } from '../data/stockAssets';
+import { computeMouthGeometry, resolveActiveMouthCoords } from './mouthRendering';
 
 export class CanvasBroadcastRenderer {
   private canvas: HTMLCanvasElement;
@@ -494,7 +495,7 @@ export class CanvasBroadcastRenderer {
     h: number,
     avatar: AvatarSettings,
     viseme: any,
-    elapsedSec: number
+    _elapsedSec: number
   ) {
     ctx.save();
     let anchorX = w / 2;
@@ -510,8 +511,7 @@ export class CanvasBroadcastRenderer {
     const scale = avatar.scale || 1.0;
     const targetH = h * 0.86 * scale;
     const targetW = targetH * (896 / 1200);
-    const breathing = Math.sin(elapsedSec * 1.8) * 1.5;
-    const targetY = h - targetH + breathing * 0.4;
+    const targetY = h - targetH;
     const targetX = anchorX - targetW / 2;
 
     // Anchor portrait
@@ -543,77 +543,83 @@ export class CanvasBroadcastRenderer {
       ctx.stroke();
 
       // 2. Synchronized dynamic mouth overlay matching AvatarRenderer
-      const isPressedM = viseme.viseme === 'pressed_m' && lipSyncEngine.getIsPlaying();
-      const mouthOpacity = isPressedM
-        ? 0.72
-        : Math.max(0, Math.min(0.92, (viseme.openness - 0.04) * 5.2));
-      if (mouthOpacity > 0.04) {
+      const mc = resolveActiveMouthCoords(
+        avatar.character,
+        profile,
+        avatar.customMouthCoords,
+        avatar.mouthCoordsByCharacter
+      );
+      const geom = computeMouthGeometry(mc, viseme, lipSyncEngine.getIsPlaying(), targetW, targetH);
+
+      if (geom.opacity > 0.04) {
         ctx.save();
-        ctx.globalAlpha = mouthOpacity;
+        ctx.translate(targetX, targetY);
+        ctx.globalAlpha = geom.opacity;
 
-        const mc =
-          avatar.character === 'custom' && avatar.customMouthCoords
-            ? avatar.customMouthCoords
-            : profile.mouthCoords;
-        const svgToCanvasScale = targetH / 1200;
-        const widthScale = Math.max(0.7, Math.min(2.5, mc.w / 0.08));
-        const mouthCenterX = targetX + mc.x * targetW;
-        const mouthCenterY = targetY + mc.y * targetH + (viseme.jawDrop || 0) * 10 * widthScale * svgToCanvasScale;
-
-        const widthMultiplier = 0.68 + viseme.width * 0.52;
-        const mouthHalfW = (mc.w * targetW * 0.5) * widthMultiplier;
-        const mouthH = isPressedM
-          ? 2.2 * widthScale * svgToCanvasScale
-          : Math.min(44 * widthScale * svgToCanvasScale, viseme.openness * 64 * widthScale * svgToCanvasScale);
-
-        const leftCornerX = mouthCenterX - mouthHalfW;
-        const rightCornerX = mouthCenterX + mouthHalfW;
-        const cornerY = mouthCenterY;
-
-        const upperLipPeakY = mouthCenterY - mouthH * 0.32;
-        const lowerLipBottomY = mouthCenterY + mouthH * 0.78;
-
-        // Mouth interior cavity
-        ctx.fillStyle = 'rgba(42, 10, 16, 0.92)';
-        ctx.beginPath();
-        ctx.moveTo(leftCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY, rightCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, lowerLipBottomY, leftCornerX, cornerY);
-        ctx.fill();
-
-        // Natural upper teeth
-        if (!isPressedM && viseme.teethVisible > 0.2 && mouthH > 6.5 * svgToCanvasScale) {
-          const teethW = mouthHalfW * 0.68;
-          const teethTopY = upperLipPeakY + mouthH * 0.14;
-          const teethBotY = upperLipPeakY + Math.min(mouthH * 0.48, 9 * widthScale * svgToCanvasScale);
-          ctx.save();
-          ctx.globalAlpha = mouthOpacity * Math.min(0.92, viseme.teethVisible);
-          ctx.fillStyle = '#f8fafc';
+        const buildMouthPath = () => {
           ctx.beginPath();
-          ctx.moveTo(mouthCenterX - teethW, teethTopY);
-          ctx.quadraticCurveTo(mouthCenterX, teethTopY - 1.5 * svgToCanvasScale, mouthCenterX + teethW, teethTopY);
-          ctx.lineTo(mouthCenterX + teethW * 0.88, teethBotY);
-          ctx.quadraticCurveTo(mouthCenterX, teethBotY + 1.5 * svgToCanvasScale, mouthCenterX - teethW * 0.88, teethBotY);
+          ctx.moveTo(geom.leftCornerX, geom.cornerY);
+          ctx.quadraticCurveTo(geom.mouthCenterX, geom.upperLipPeakY, geom.rightCornerX, geom.cornerY);
+          ctx.quadraticCurveTo(geom.mouthCenterX, geom.lowerLipBottomY, geom.leftCornerX, geom.cornerY);
+          ctx.closePath();
+        };
+
+        // Feathered mouth interior cavity
+        ctx.save();
+        const cavityGrad = ctx.createRadialGradient(
+          geom.mouthCenterX,
+          geom.mouthCenterY - geom.mouthH * 0.1,
+          Math.max(1, geom.mouthHalfW * 0.12),
+          geom.mouthCenterX,
+          geom.mouthCenterY + geom.mouthH * 0.15,
+          Math.max(2, geom.mouthHalfW)
+        );
+        cavityGrad.addColorStop(0, 'rgba(50, 11, 18, 0.90)');
+        cavityGrad.addColorStop(0.65, 'rgba(27, 4, 8, 0.92)');
+        cavityGrad.addColorStop(1, 'rgba(14, 2, 4, 0.88)');
+        ctx.shadowColor = 'rgba(28, 6, 10, 0.45)';
+        ctx.shadowBlur = Math.max(0.8, (targetH / 1200) * 1.4);
+        ctx.fillStyle = cavityGrad;
+        buildMouthPath();
+        ctx.fill();
+        ctx.restore();
+
+        // Natural upper teeth clipped strictly inside mouth cavity
+        if (geom.showTeeth) {
+          ctx.save();
+          buildMouthPath();
+          ctx.clip();
+          ctx.globalAlpha = geom.opacity * geom.teethOpacity;
+          const teethGrad = ctx.createLinearGradient(0, geom.teethTopY, 0, geom.teethBotY);
+          teethGrad.addColorStop(0, '#a69d99');
+          teethGrad.addColorStop(0.4, '#eae7e2');
+          teethGrad.addColorStop(1, '#d6d1cc');
+          ctx.fillStyle = teethGrad;
+          const toothBend = (targetH / 1200) * 1.0;
+          ctx.beginPath();
+          ctx.moveTo(geom.mouthCenterX - geom.teethW, geom.teethTopY);
+          ctx.quadraticCurveTo(geom.mouthCenterX, geom.teethTopY - toothBend, geom.mouthCenterX + geom.teethW, geom.teethTopY);
+          ctx.lineTo(geom.mouthCenterX + geom.teethW * 0.88, geom.teethBotY);
+          ctx.quadraticCurveTo(geom.mouthCenterX, geom.teethBotY + toothBend, geom.mouthCenterX - geom.teethW * 0.88, geom.teethBotY);
           ctx.closePath();
           ctx.fill();
           ctx.restore();
         }
 
-        // Soft natural lip contour lines
-        ctx.strokeStyle = 'rgba(159, 55, 71, 0.72)';
-        ctx.lineWidth = 3 * widthScale * svgToCanvasScale;
+        // Subtle soft lip shadow contours blending into portrait lips
         ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(102, 39, 48, 0.54)';
+        ctx.lineWidth = geom.upperStrokeW;
         ctx.beginPath();
-        ctx.moveTo(leftCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY - 1.2 * widthScale * svgToCanvasScale, rightCornerX, cornerY);
+        ctx.moveTo(geom.leftCornerX, geom.cornerY);
+        ctx.quadraticCurveTo(geom.mouthCenterX, geom.upperLipPeakY - geom.upperStrokeW * 0.35, geom.rightCornerX, geom.cornerY);
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(181, 67, 86, 0.76)';
-        ctx.lineWidth = 3.4 * widthScale * svgToCanvasScale;
-        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(128, 56, 65, 0.48)';
+        ctx.lineWidth = geom.lowerStrokeW;
         ctx.beginPath();
-        ctx.moveTo(leftCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, lowerLipBottomY + 1.8 * widthScale * svgToCanvasScale, rightCornerX, cornerY);
+        ctx.moveTo(geom.leftCornerX, geom.cornerY);
+        ctx.quadraticCurveTo(geom.mouthCenterX, geom.lowerLipBottomY + geom.lowerStrokeW * 0.45, geom.rightCornerX, geom.cornerY);
         ctx.stroke();
 
         ctx.restore();

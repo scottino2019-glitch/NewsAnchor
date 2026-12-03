@@ -46,7 +46,7 @@ export default function App() {
   // State: Avatar Settings
   const [avatarSettings, setAvatarSettings] = useState<AvatarSettings>({
     character: 'elena',
-    customMouthCoords: { x: 0.5, y: 0.44, w: 0.09 },
+    customMouthCoords: { x: 0.5, y: 0.4, w: 0.055 },
     position: 'desk_center',
     scale: 1.0,
     lipSyncSensitivity: 1.0,

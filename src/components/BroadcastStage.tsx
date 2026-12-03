@@ -152,6 +152,7 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
             character={avatarSettings.character}
             customAvatarUrl={avatarSettings.customAvatarUrl}
             customMouthCoords={avatarSettings.customMouthCoords}
+            mouthCoordsByCharacter={avatarSettings.mouthCoordsByCharacter}
             position={avatarSettings.position}
             scale={avatarSettings.scale}
             sensitivity={avatarSettings.lipSyncSensitivity}

@@ -1,12 +1,14 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { AvatarCharacter, AvatarPosition, CustomMouthCoords } from '../types/news';
 import { AVATAR_PROFILES } from '../data/stockAssets';
 import { lipSyncEngine } from '../utils/audioLipSync';
+import { computeMouthGeometry, resolveActiveMouthCoords } from '../utils/mouthRendering';
 
 interface AvatarRendererProps {
   character: AvatarCharacter;
   customAvatarUrl?: string;
   customMouthCoords?: CustomMouthCoords;
+  mouthCoordsByCharacter?: Partial<Record<AvatarCharacter, CustomMouthCoords>>;
   position: AvatarPosition;
   scale?: number;
   sensitivity?: number;
@@ -20,6 +22,7 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   character = 'elena',
   customAvatarUrl,
   customMouthCoords,
+  mouthCoordsByCharacter,
   position = 'desk_center',
   scale = 1.0,
   sensitivity = 1.0,
@@ -27,8 +30,9 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   className = '',
   showDesk = true,
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const uid = useId().replace(/:/g, '');
   const mouthGroupRef = useRef<SVGGElement>(null);
+  const mouthClipPathRef = useRef<SVGPathElement>(null);
   const mouthCavityRef = useRef<SVGPathElement>(null);
   const teethRef = useRef<SVGPathElement>(null);
   const upperLipRef = useRef<SVGPathElement>(null);
@@ -38,73 +42,43 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   const profile = AVATAR_PROFILES.find((p) => p.id === character) || AVATAR_PROFILES[0];
   const activePhoto =
     character === 'custom' && customAvatarUrl ? customAvatarUrl : profile.photoUrl;
-  const activeMouthCoords =
-    character === 'custom' && customMouthCoords ? customMouthCoords : profile.mouthCoords;
+  const activeMouthCoords = resolveActiveMouthCoords(
+    character,
+    profile,
+    customMouthCoords,
+    mouthCoordsByCharacter
+  );
 
   useEffect(() => {
-    const startTime = performance.now();
     const mc = activeMouthCoords;
-    const baseMouthCenterX = mc.x * 896;
-    const baseMouthCenterY = mc.y * 1200;
-    const baseMouthHalfW = mc.w * 896 * 0.5;
-    const widthScale = Math.max(0.7, Math.min(2.5, mc.w / 0.08));
 
-    const loop = (time: number) => {
+    const loop = () => {
       // 1. Update lip sync from audio engine
       const viseme = lipSyncEngine.update(sensitivity, mouthRange);
 
-      // 2. Subtle breathing and speaking head sway
-      const elapsedSec = (time - startTime) / 1000;
-      const breathVal = Math.sin(elapsedSec * 1.8) * 1.5;
-      const speechNod =
-        viseme.openness > 0.12
-          ? Math.sin(elapsedSec * 5.5) * 0.8 * viseme.openness
-          : Math.sin(elapsedSec * 0.8) * 0.25;
-
-      // Direct DOM update: container transform without React re-render
-      if (containerRef.current) {
-        containerRef.current.style.transform = `scale(${scale}) translateY(${breathVal * 0.4}px) rotate(${speechNod * 0.25}deg)`;
-      }
-
-      // 3. Mouth coordinates and paths in 896x1200 SVG coordinate space
-      const isPressedM = viseme.viseme === 'pressed_m' && lipSyncEngine.getIsPlaying();
-      const mouthOpacity = isPressedM
-        ? 0.72
-        : Math.max(0, Math.min(0.92, (viseme.openness - 0.04) * 5.2));
+      // 2. Synchronized anatomical mouth geometry in 896x1200 SVG coordinate space
+      const geom = computeMouthGeometry(mc, viseme, lipSyncEngine.getIsPlaying(), 896, 1200);
 
       if (mouthGroupRef.current) {
-        if (mouthOpacity <= 0.04) {
+        if (geom.opacity <= 0.04) {
           mouthGroupRef.current.style.opacity = '0';
         } else {
-          mouthGroupRef.current.style.opacity = String(mouthOpacity);
+          mouthGroupRef.current.style.opacity = String(geom.opacity);
 
-          const mouthCenterX = baseMouthCenterX;
-          const mouthCenterY = baseMouthCenterY + (viseme.jawDrop || 0) * 10 * widthScale;
-          const widthMultiplier = 0.68 + viseme.width * 0.52;
-          const mouthHalfW = baseMouthHalfW * widthMultiplier;
-          const mouthH = isPressedM
-            ? 2.2 * widthScale
-            : Math.min(44 * widthScale, viseme.openness * 64 * widthScale);
+          const mouthCavityPath = `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.upperLipPeakY} ${geom.rightCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.lowerLipBottomY} ${geom.leftCornerX} ${geom.cornerY} Z`;
 
-          const leftCornerX = mouthCenterX - mouthHalfW;
-          const rightCornerX = mouthCenterX + mouthHalfW;
-          const cornerY = mouthCenterY;
-          const upperLipPeakY = mouthCenterY - mouthH * 0.32;
-          const lowerLipBottomY = mouthCenterY + mouthH * 0.78;
-
-          const mouthCavityPath = `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${upperLipPeakY} ${rightCornerX} ${cornerY} Q ${mouthCenterX} ${lowerLipBottomY} ${leftCornerX} ${cornerY} Z`;
+          if (mouthClipPathRef.current) {
+            mouthClipPathRef.current.setAttribute('d', mouthCavityPath);
+          }
           if (mouthCavityRef.current) {
             mouthCavityRef.current.setAttribute('d', mouthCavityPath);
           }
 
           if (teethRef.current) {
-            if (!isPressedM && viseme.teethVisible > 0.2 && mouthH > 6.5) {
-              const teethW = mouthHalfW * 0.68;
-              const teethTopY = upperLipPeakY + mouthH * 0.14;
-              const teethBotY = upperLipPeakY + Math.min(mouthH * 0.48, 9 * widthScale);
-              const teethPath = `M ${mouthCenterX - teethW} ${teethTopY} Q ${mouthCenterX} ${teethTopY - 1.5} ${mouthCenterX + teethW} ${teethTopY} L ${mouthCenterX + teethW * 0.88} ${teethBotY} Q ${mouthCenterX} ${teethBotY + 1.5} ${mouthCenterX - teethW * 0.88} ${teethBotY} Z`;
+            if (geom.showTeeth) {
+              const teethPath = `M ${geom.mouthCenterX - geom.teethW} ${geom.teethTopY} Q ${geom.mouthCenterX} ${geom.teethTopY - 1.0} ${geom.mouthCenterX + geom.teethW} ${geom.teethTopY} L ${geom.mouthCenterX + geom.teethW * 0.88} ${geom.teethBotY} Q ${geom.mouthCenterX} ${geom.teethBotY + 1.0} ${geom.mouthCenterX - geom.teethW * 0.88} ${geom.teethBotY} Z`;
               teethRef.current.setAttribute('d', teethPath);
-              teethRef.current.style.opacity = String(Math.min(0.92, viseme.teethVisible));
+              teethRef.current.style.opacity = String(geom.teethOpacity);
             } else {
               teethRef.current.style.opacity = '0';
             }
@@ -113,17 +87,17 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
           if (upperLipRef.current) {
             upperLipRef.current.setAttribute(
               'd',
-              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${upperLipPeakY - 1.2 * widthScale} ${rightCornerX} ${cornerY}`
+              `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.upperLipPeakY - geom.upperStrokeW * 0.35} ${geom.rightCornerX} ${geom.cornerY}`
             );
-            upperLipRef.current.setAttribute('stroke-width', String(3 * widthScale));
+            upperLipRef.current.setAttribute('stroke-width', String(geom.upperStrokeW));
           }
 
           if (lowerLipRef.current) {
             lowerLipRef.current.setAttribute(
               'd',
-              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${lowerLipBottomY + 1.8 * widthScale} ${rightCornerX} ${cornerY}`
+              `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.lowerLipBottomY + geom.lowerStrokeW * 0.45} ${geom.rightCornerX} ${geom.cornerY}`
             );
-            lowerLipRef.current.setAttribute('stroke-width', String(3.4 * widthScale));
+            lowerLipRef.current.setAttribute('stroke-width', String(geom.lowerStrokeW));
           }
         }
       }
@@ -138,7 +112,7 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [profile, activeMouthCoords.x, activeMouthCoords.y, activeMouthCoords.w, sensitivity, mouthRange, scale]);
+  }, [profile, activeMouthCoords.x, activeMouthCoords.y, activeMouthCoords.w, sensitivity, mouthRange]);
 
   // Horizontal position alignment
   let posClass = 'justify-center items-end';
@@ -148,11 +122,16 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
     posClass = 'justify-end pr-16 items-end';
   }
 
+  const gradInteriorId = `mouthInterior-${uid}`;
+  const gradTeethId = `mouthTeeth-${uid}`;
+  const clipMouthId = `mouthClip-${uid}`;
+  const blurCavityId = `mouthSoftBlur-${uid}`;
+  const blurLipId = `mouthLipFeather-${uid}`;
+
   return (
     <div className={`absolute inset-0 z-10 flex w-full h-full pointer-events-none select-none ${posClass} ${className}`}>
       <div
-        ref={containerRef}
-        className="relative transition-transform duration-100 origin-bottom flex flex-col items-center justify-end"
+        className="relative origin-bottom flex flex-col items-center justify-end"
         style={{
           transform: `scale(${scale})`,
           height: '100%',
@@ -172,41 +151,62 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
             viewBox="0 0 896 1200"
           >
             <defs>
-              <radialGradient id="mouthInteriorPhoto" cx="50%" cy="30%" r="60%">
-                <stop offset="0%" stopColor="#3d0c16" />
-                <stop offset="65%" stopColor="#1c0409" />
-                <stop offset="100%" stopColor="#080103" />
+              <radialGradient id={gradInteriorId} cx="50%" cy="35%" r="65%">
+                <stop offset="0%" stopColor="#320b12" />
+                <stop offset="65%" stopColor="#1b0408" />
+                <stop offset="100%" stopColor="#0e0204" />
               </radialGradient>
+              <linearGradient id={gradTeethId} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#a69d99" />
+                <stop offset="40%" stopColor="#eae7e2" />
+                <stop offset="100%" stopColor="#d6d1cc" />
+              </linearGradient>
+              <clipPath id={clipMouthId}>
+                <path ref={mouthClipPathRef} />
+              </clipPath>
+              <filter id={blurCavityId} x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="0.7" />
+              </filter>
+              <filter id={blurLipId} x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="0.45" />
+              </filter>
             </defs>
 
             {/* Speaking Dynamic Mouth */}
             <g ref={mouthGroupRef} style={{ opacity: 0 }}>
-              {/* 1. Mouth Interior Shadow */}
-              <path ref={mouthCavityRef} fill="url(#mouthInteriorPhoto)" opacity="0.92" />
-
-              {/* 2. Natural Upper Teeth */}
+              {/* 1. Feathered Mouth Interior Shadow */}
               <path
-                ref={teethRef}
-                fill="#f8fafc"
-                style={{ opacity: 0 }}
+                ref={mouthCavityRef}
+                fill={`url(#${gradInteriorId})`}
+                filter={`url(#${blurCavityId})`}
+                opacity="0.90"
               />
 
-              {/* 3. Soft Natural Lip Parting Lines */}
+              {/* 2. Natural Upper Teeth clipped strictly inside mouth cavity */}
+              <g clipPath={`url(#${clipMouthId})`}>
+                <path
+                  ref={teethRef}
+                  fill={`url(#${gradTeethId})`}
+                  style={{ opacity: 0 }}
+                />
+              </g>
+
+              {/* 3. Subtle Soft Lip Shadow Contours blending into real lips */}
               <path
                 ref={upperLipRef}
-                stroke="#9f3747"
-                strokeWidth="3"
+                stroke="rgba(102, 39, 48, 0.54)"
+                strokeWidth="1.8"
                 strokeLinecap="round"
                 fill="none"
-                opacity="0.72"
+                filter={`url(#${blurLipId})`}
               />
               <path
                 ref={lowerLipRef}
-                stroke="#b54356"
-                strokeWidth="3.4"
+                stroke="rgba(128, 56, 65, 0.48)"
+                strokeWidth="2.1"
                 strokeLinecap="round"
                 fill="none"
-                opacity="0.76"
+                filter={`url(#${blurLipId})`}
               />
             </g>
           </svg>
