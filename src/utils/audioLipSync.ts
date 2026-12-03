@@ -29,8 +29,8 @@ export class AudioLipSyncEngine {
   private gainNode: GainNode | null = null;
   private compressorNode: DynamicsCompressorNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
-  private keepaliveOsc: OscillatorNode | null = null;
-  private keepaliveGain: GainNode | null = null;
+  private recordingDestinationNode: MediaStreamAudioDestinationNode | null = null;
+  private recordingKeepaliveSource: AudioBufferSourceNode | null = null;
   private dataArray: Uint8Array | null = null;
   private isPlaying = false;
   private playbackToken = 0;
@@ -55,9 +55,12 @@ export class AudioLipSyncEngine {
       this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
 
       this.gainNode = this.audioCtx.createGain();
-      this.gainNode.gain.value = 0.9;
+      this.gainNode.gain.value = 0.85;
+      this.gainNode.channelCount = 2;
+      this.gainNode.channelCountMode = 'explicit';
+      this.gainNode.channelInterpretation = 'speakers';
 
-      // Gentle broadcast limiter prevents inter-sample clipping distortion on 24kHz->48kHz resampling
+      // Gentle broadcast limiter for speakers & FFT analyser
       this.compressorNode = this.audioCtx.createDynamicsCompressor();
       this.compressorNode.threshold.value = -6;
       this.compressorNode.knee.value = 6;
@@ -66,22 +69,13 @@ export class AudioLipSyncEngine {
       this.compressorNode.release.value = 0.15;
 
       this.destinationNode = this.audioCtx.createMediaStreamDestination();
+      this.destinationNode.channelCount = 2;
+      this.destinationNode.channelCountMode = 'explicit';
 
-      // Clean single-path routing: gainNode -> limiter -> speakers, MediaStream recorder, and FFT analyser
       this.gainNode.connect(this.compressorNode);
       this.compressorNode.connect(this.audioCtx.destination);
-      this.compressorNode.connect(this.destinationNode);
       this.compressorNode.connect(this.analyser);
-
-      // Inaudible keepalive (-94 dBFS) connected ONLY to MediaStreamAudioDestinationNode
-      // so Chromium's MediaRecorder Opus track stays active from t=0 even during pauses/fetches
-      this.keepaliveOsc = this.audioCtx.createOscillator();
-      this.keepaliveOsc.frequency.value = 60;
-      this.keepaliveGain = this.audioCtx.createGain();
-      this.keepaliveGain.gain.value = 0.00002;
-      this.keepaliveOsc.connect(this.keepaliveGain);
-      this.keepaliveGain.connect(this.destinationNode);
-      this.keepaliveOsc.start();
+      this.gainNode.connect(this.destinationNode);
     }
 
     if (this.audioCtx.state === 'suspended') {
@@ -91,18 +85,83 @@ export class AudioLipSyncEngine {
     return this.audioCtx;
   }
 
-  public getAudioStream(): MediaStream | null {
-    return this.destinationNode ? this.destinationNode.stream : null;
+  // Create a fresh stereo MediaStreamAudioDestinationNode with a continuous PCM pump for MediaRecorder
+  public createRecordingAudioStream(): MediaStream {
+    const ctx = this.initAudioContext();
+    this.releaseRecordingAudioStream();
+
+    const dest = ctx.createMediaStreamDestination();
+    dest.channelCount = 2;
+    dest.channelCountMode = 'explicit';
+    dest.channelInterpretation = 'speakers';
+
+    // Connect main TTS gainNode directly to recording destination (0.85 headroom avoids clipping)
+    if (this.gainNode) {
+      this.gainNode.connect(dest);
+    }
+
+    // Continuous 2-channel stereo silent PCM loop keeps MediaRecorder's Opus track pumping frames at 48kHz from t=0
+    const silentBuffer = ctx.createBuffer(2, ctx.sampleRate, ctx.sampleRate);
+    const keepalive = ctx.createBufferSource();
+    keepalive.buffer = silentBuffer;
+    keepalive.loop = true;
+    keepalive.connect(dest);
+    keepalive.start();
+
+    this.recordingDestinationNode = dest;
+    this.recordingKeepaliveSource = keepalive;
+    return dest.stream;
   }
 
-  // Concatenate multiple decoded AudioBuffers into one seamless PCM AudioBuffer with micro-fades and natural sentence pauses
+  public releaseRecordingAudioStream() {
+    if (this.recordingKeepaliveSource) {
+      try {
+        this.recordingKeepaliveSource.stop();
+        this.recordingKeepaliveSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.recordingKeepaliveSource = null;
+    }
+    if (this.recordingDestinationNode) {
+      if (this.gainNode) {
+        try {
+          this.gainNode.disconnect(this.recordingDestinationNode);
+        } catch {
+          // ignore
+        }
+      }
+      this.recordingDestinationNode = null;
+    }
+  }
+
+  public getAudioStream(): MediaStream | null {
+    return this.recordingDestinationNode
+      ? this.recordingDestinationNode.stream
+      : this.destinationNode
+      ? this.destinationNode.stream
+      : null;
+  }
+
+  // Ensure any decoded AudioBuffer (including mono MP3s) is converted to explicit 2-channel stereo
+  private ensureStereoBuffer(buffer: AudioBuffer): AudioBuffer {
+    if (buffer.numberOfChannels >= 2) return buffer;
+    const ctx = this.initAudioContext();
+    const stereo = ctx.createBuffer(2, buffer.length, buffer.sampleRate);
+    const monoData = buffer.getChannelData(0);
+    stereo.getChannelData(0).set(monoData);
+    stereo.getChannelData(1).set(monoData);
+    return stereo;
+  }
+
+  // Concatenate multiple decoded AudioBuffers into one seamless 2-channel stereo PCM AudioBuffer
   public concatenateAudioBuffers(buffers: AudioBuffer[]): AudioBuffer | null {
     if (buffers.length === 0) return null;
-    if (buffers.length === 1) return buffers[0];
+    if (buffers.length === 1) return this.ensureStereoBuffer(buffers[0]);
 
     const ctx = this.initAudioContext();
     const sampleRate = buffers[0].sampleRate;
-    const numberOfChannels = Math.max(...buffers.map((b) => b.numberOfChannels));
+    const numberOfChannels = 2; // Always stereo for consistent MediaRecorder/WebAudio routing
     const pauseSamples = Math.floor(sampleRate * 0.12); // 120ms natural sentence pause
     const fadeSamples = Math.floor(sampleRate * 0.006); // 6ms anti-click fade
 
@@ -194,7 +253,12 @@ export class AudioLipSyncEngine {
     try {
       const decodedBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
       if (myToken !== this.playbackToken) return 0;
-      return this.playDecodedAudioBuffer(decodedBuffer, onEnded, playbackRate, myToken);
+      return this.playDecodedAudioBuffer(
+        this.ensureStereoBuffer(decodedBuffer),
+        onEnded,
+        playbackRate,
+        myToken
+      );
     } catch (e) {
       console.warn('Error decoding audio buffer:', e);
       if (myToken === this.playbackToken && onEnded) onEnded();
@@ -231,7 +295,7 @@ export class AudioLipSyncEngine {
     this.stopActiveSource();
 
     const source = ctx.createBufferSource();
-    source.buffer = decodedBuffer;
+    source.buffer = this.ensureStereoBuffer(decodedBuffer);
 
     const safeRate =
       typeof playbackRate === 'number' && !isNaN(playbackRate)

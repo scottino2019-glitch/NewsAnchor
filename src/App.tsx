@@ -137,8 +137,7 @@ export default function App() {
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
-  const isRecordingRef = useRef(recorderState.isRecording);
-  isRecordingRef.current = recorderState.isRecording;
+  const isRecordingRef = useRef(false);
 
   const selectedVoiceRef = useRef(selectedVoice);
   selectedVoiceRef.current = selectedVoice;
@@ -264,22 +263,32 @@ export default function App() {
       () => showCreditsRef.current
     );
 
+    if (!wasShowingCredits) {
+      // Start slide speech first so real stereo PCM audio is already flowing into the stream at frame 0
+      setIsPlaying(true);
+      isPlayingRef.current = true;
+      await playSlideSequence(activeSlideIndex);
+      if (!isRecordingRef.current) {
+        canvasBroadcastRenderer.stop();
+        ttsService.stopSpeaking();
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        return;
+      }
+    }
+
     const canvas = canvasBroadcastRenderer.getCanvas();
     const success = await videoRecorder.startRecording(canvas, (state) => {
       isRecordingRef.current = state.isRecording;
       setRecorderState(state);
     });
 
-    if (success) {
-      if (!wasShowingCredits) {
-        // Auto-start slide speech simultaneously with video recording via Web Audio stream
-        setIsPlaying(true);
-        isPlayingRef.current = true;
-        playSlideSequence(activeSlideIndex);
-      }
-    } else {
+    if (!success) {
       isRecordingRef.current = false;
       canvasBroadcastRenderer.stop();
+      ttsService.stopSpeaking();
+      setIsPlaying(false);
+      isPlayingRef.current = false;
     }
   };
 
@@ -690,6 +699,7 @@ export default function App() {
         isRecording={recorderState.isRecording}
         recordingSeconds={recorderState.recordedSeconds}
         downloadUrl={recorderState.downloadUrl}
+        mimeType={recorderState.mimeType}
         onStartRecord={handleStartRecord}
         onStopRecord={handleStopRecord}
         channelName={broadcastSettings.channelName}

@@ -7,6 +7,7 @@ interface VideoExportModalProps {
   isRecording: boolean;
   recordingSeconds: number;
   downloadUrl: string | null;
+  mimeType?: string;
   onStartRecord: () => void;
   onStopRecord: () => void;
   channelName: string;
@@ -19,6 +20,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
   isRecording,
   recordingSeconds,
   downloadUrl,
+  mimeType = 'video/webm',
   onStartRecord,
   onStopRecord,
   channelName,
@@ -118,11 +120,11 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
               <div className="pt-2 flex items-center justify-center gap-3">
                 <a
                   href={downloadUrl}
-                  download={`${(channelName || 'TG-Notiziario').replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}.webm`}
+                  download={`${(channelName || 'TG-Notiziario').replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}.${mimeType.includes('mp4') ? 'mp4' : 'webm'}`}
                   className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-lg"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Scarica File Video (.webm)</span>
+                  <span>Scarica File Video (.{mimeType.includes('mp4') ? 'mp4' : 'webm'})</span>
                 </a>
 
                 <button
