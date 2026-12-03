@@ -17,7 +17,7 @@
 
 @keyframes creditsScroll {
   0% {
-    transform: translateY(100%);
+    transform: translateY(580px);
   }
   100% {
     transform: translateY(-100%);
@@ -25,7 +25,9 @@
 }
 
 .animate-credits {
-  animation: creditsScroll linear forwards;
+  animation-name: creditsScroll;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
 }
 
 /* Custom scrollbars */

@@ -21,6 +21,8 @@ interface BroadcastStageProps {
   showCredits: boolean;
   onToggleCredits: (show: boolean) => void;
   onUpdateCreditsSettings?: (updated: Partial<CreditsSettings>) => void;
+  onRestartCredits?: () => void;
+  creditsRestartSignal?: number;
   onStartRecord: () => void;
   onStopRecord?: () => void;
   onUploadPipImage?: (dataUrl: string) => void;
@@ -42,6 +44,8 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
   showCredits,
   onToggleCredits,
   onUpdateCreditsSettings,
+  onRestartCredits,
+  creditsRestartSignal = 0,
   onStartRecord,
   onStopRecord,
   onUploadPipImage,
@@ -172,6 +176,8 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
               channelName={broadcastSettings.channelName}
               onClose={() => onToggleCredits(false)}
               onUpdateSettings={onUpdateCreditsSettings}
+              onRestartScroll={onRestartCredits}
+              restartSignal={creditsRestartSignal}
             />
           )}
 

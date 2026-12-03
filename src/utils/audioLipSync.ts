@@ -27,9 +27,13 @@ export class AudioLipSyncEngine {
   private analyser: AnalyserNode | null = null;
   private currentSource: AudioBufferSourceNode | null = null;
   private gainNode: GainNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
+  private keepaliveOsc: OscillatorNode | null = null;
+  private keepaliveGain: GainNode | null = null;
   private dataArray: Uint8Array | null = null;
   private isPlaying = false;
+  private playbackToken = 0;
   private smoothedViseme: DetailedViseme = { ...REST_VISEME };
 
   // For browser speechSynthesis procedural fallback
@@ -51,17 +55,37 @@ export class AudioLipSyncEngine {
       this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
 
       this.gainNode = this.audioCtx.createGain();
-      this.gainNode.gain.value = 1.0;
+      this.gainNode.gain.value = 0.9;
+
+      // Gentle broadcast limiter prevents inter-sample clipping distortion on 24kHz->48kHz resampling
+      this.compressorNode = this.audioCtx.createDynamicsCompressor();
+      this.compressorNode.threshold.value = -6;
+      this.compressorNode.knee.value = 6;
+      this.compressorNode.ratio.value = 4;
+      this.compressorNode.attack.value = 0.003;
+      this.compressorNode.release.value = 0.15;
+
       this.destinationNode = this.audioCtx.createMediaStreamDestination();
 
-      // Clean single-path routing: gainNode feeds speakers, MediaStream recorder, and FFT analyser
-      this.gainNode.connect(this.audioCtx.destination);
-      this.gainNode.connect(this.destinationNode);
-      this.gainNode.connect(this.analyser);
+      // Clean single-path routing: gainNode -> limiter -> speakers, MediaStream recorder, and FFT analyser
+      this.gainNode.connect(this.compressorNode);
+      this.compressorNode.connect(this.audioCtx.destination);
+      this.compressorNode.connect(this.destinationNode);
+      this.compressorNode.connect(this.analyser);
+
+      // Inaudible keepalive (-94 dBFS) connected ONLY to MediaStreamAudioDestinationNode
+      // so Chromium's MediaRecorder Opus track stays active from t=0 even during pauses/fetches
+      this.keepaliveOsc = this.audioCtx.createOscillator();
+      this.keepaliveOsc.frequency.value = 60;
+      this.keepaliveGain = this.audioCtx.createGain();
+      this.keepaliveGain.gain.value = 0.00002;
+      this.keepaliveOsc.connect(this.keepaliveGain);
+      this.keepaliveGain.connect(this.destinationNode);
+      this.keepaliveOsc.start();
     }
 
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
     }
 
     return this.audioCtx;
@@ -71,7 +95,7 @@ export class AudioLipSyncEngine {
     return this.destinationNode ? this.destinationNode.stream : null;
   }
 
-  // Concatenate multiple decoded AudioBuffers into one seamless PCM AudioBuffer
+  // Concatenate multiple decoded AudioBuffers into one seamless PCM AudioBuffer with micro-fades and natural sentence pauses
   public concatenateAudioBuffers(buffers: AudioBuffer[]): AudioBuffer | null {
     if (buffers.length === 0) return null;
     if (buffers.length === 1) return buffers[0];
@@ -79,20 +103,35 @@ export class AudioLipSyncEngine {
     const ctx = this.initAudioContext();
     const sampleRate = buffers[0].sampleRate;
     const numberOfChannels = Math.max(...buffers.map((b) => b.numberOfChannels));
-    const totalLength = buffers.reduce((acc, b) => acc + b.length, 0);
+    const pauseSamples = Math.floor(sampleRate * 0.12); // 120ms natural sentence pause
+    const fadeSamples = Math.floor(sampleRate * 0.006); // 6ms anti-click fade
+
+    const totalLength =
+      buffers.reduce((acc, b) => acc + b.length, 0) +
+      Math.max(0, buffers.length - 1) * pauseSamples;
 
     const merged = ctx.createBuffer(numberOfChannels, totalLength, sampleRate);
 
     for (let channel = 0; channel < numberOfChannels; channel++) {
       const channelData = merged.getChannelData(channel);
       let offset = 0;
-      for (const b of buffers) {
-        if (channel < b.numberOfChannels) {
-          channelData.set(b.getChannelData(channel), offset);
-        } else {
-          channelData.set(b.getChannelData(0), offset);
+      for (let bIdx = 0; bIdx < buffers.length; bIdx++) {
+        const b = buffers[bIdx];
+        const src = channel < b.numberOfChannels ? b.getChannelData(channel) : b.getChannelData(0);
+        channelData.set(src, offset);
+
+        // Apply tiny linear fade-in/out at chunk edges to eliminate pops/clicks
+        const fadeLen = Math.min(fadeSamples, Math.floor(b.length / 4));
+        for (let i = 0; i < fadeLen; i++) {
+          const factor = i / fadeLen;
+          channelData[offset + i] *= factor;
+          channelData[offset + b.length - 1 - i] *= factor;
         }
+
         offset += b.length;
+        if (bIdx < buffers.length - 1) {
+          offset += pauseSamples; // Silence already zero-initialized
+        }
       }
     }
     return merged;
@@ -102,23 +141,28 @@ export class AudioLipSyncEngine {
   public async playAudioChunks(
     chunkBuffers: ArrayBuffer[],
     onEnded?: () => void,
-    pitch: number = 1.0
+    playbackRate: number = 1.0
   ): Promise<number> {
     const ctx = this.initAudioContext();
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
     this.stop();
+    const myToken = ++this.playbackToken;
 
     const decodedBuffers: AudioBuffer[] = [];
     for (const chunk of chunkBuffers) {
+      if (myToken !== this.playbackToken) return 0;
       try {
         const decoded = await ctx.decodeAudioData(chunk.slice(0));
+        if (myToken !== this.playbackToken) return 0;
         decodedBuffers.push(decoded);
       } catch (e) {
         console.warn('Error decoding individual audio chunk:', e);
       }
     }
+
+    if (myToken !== this.playbackToken) return 0;
 
     if (decodedBuffers.length === 0) {
       if (onEnded) onEnded();
@@ -131,42 +175,68 @@ export class AudioLipSyncEngine {
       return 0;
     }
 
-    return this.playDecodedAudioBuffer(mergedBuffer, onEnded, pitch);
+    return this.playDecodedAudioBuffer(mergedBuffer, onEnded, playbackRate, myToken);
   }
 
   // Play a single array buffer
   public async playAudioBuffer(
     arrayBuffer: ArrayBuffer,
     onEnded?: () => void,
-    pitch: number = 1.0
+    playbackRate: number = 1.0
   ): Promise<number> {
     const ctx = this.initAudioContext();
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
     this.stop();
+    const myToken = ++this.playbackToken;
 
     try {
       const decodedBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
-      return this.playDecodedAudioBuffer(decodedBuffer, onEnded, pitch);
+      if (myToken !== this.playbackToken) return 0;
+      return this.playDecodedAudioBuffer(decodedBuffer, onEnded, playbackRate, myToken);
     } catch (e) {
       console.warn('Error decoding audio buffer:', e);
-      if (onEnded) onEnded();
+      if (myToken === this.playbackToken && onEnded) onEnded();
       return 0;
     }
+  }
+
+  private stopActiveSource() {
+    if (this.currentSource) {
+      try {
+        this.currentSource.onended = null;
+        this.currentSource.stop();
+        this.currentSource.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+      this.currentSource = null;
+    }
+    this.isPlaying = false;
   }
 
   // Common playback logic for a decoded AudioBuffer
   private playDecodedAudioBuffer(
     decodedBuffer: AudioBuffer,
     onEnded?: () => void,
-    pitch: number = 1.0
+    playbackRate: number = 1.0,
+    expectedToken?: number
   ): number {
+    if (expectedToken !== undefined && expectedToken !== this.playbackToken) {
+      return 0;
+    }
+
     const ctx = this.initAudioContext();
+    this.stopActiveSource();
+
     const source = ctx.createBufferSource();
     source.buffer = decodedBuffer;
 
-    const safeRate = typeof pitch === 'number' && pitch >= 0.85 && pitch <= 1.15 ? pitch : 1.0;
+    const safeRate =
+      typeof playbackRate === 'number' && !isNaN(playbackRate)
+        ? Math.min(1.25, Math.max(0.8, playbackRate))
+        : 1.0;
     source.playbackRate.value = safeRate;
 
     if (this.gainNode) {
@@ -175,11 +245,16 @@ export class AudioLipSyncEngine {
 
     this.currentSource = source;
     this.isPlaying = true;
+    const activeToken = expectedToken ?? this.playbackToken;
 
     source.onended = () => {
-      this.isPlaying = false;
-      this.currentSource = null;
-      if (onEnded) onEnded();
+      if (this.currentSource === source) {
+        this.isPlaying = false;
+        this.currentSource = null;
+      }
+      if (activeToken === this.playbackToken && onEnded) {
+        onEnded();
+      }
     };
 
     source.start(0);
@@ -229,16 +304,8 @@ export class AudioLipSyncEngine {
   }
 
   public stop() {
-    if (this.currentSource) {
-      try {
-        this.currentSource.onended = null;
-        this.currentSource.stop();
-      } catch (e) {
-        // ignore already stopped
-      }
-      this.currentSource = null;
-    }
-    this.isPlaying = false;
+    this.playbackToken++;
+    this.stopActiveSource();
     this.stopSyntheticSpeaking();
   }
 

@@ -84,7 +84,7 @@ export default function App() {
     SUPPORTED_LANGUAGES[0] // Italiano
   );
   const [voiceGender, setVoiceGender] = useState<'female' | 'male'>('female');
-  const [selectedVoice, setSelectedVoice] = useState<string>('Google italiano');
+  const [selectedVoice, setSelectedVoice] = useState<string>('studio-it-elena');
   const [voicePitch, setVoicePitch] = useState<number>(1.0);
   const [voiceRate, setVoiceRate] = useState<number>(1.0);
   const [speechStyle, setSpeechStyle] = useState<string>(
@@ -94,6 +94,7 @@ export default function App() {
   // Studio Flow & Playback
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showCredits, setShowCredits] = useState<boolean>(false);
+  const [creditsRestartSignal, setCreditsRestartSignal] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<
     'slides' | 'avatar' | 'speech' | 'graphics' | 'credits'
   >('slides');
@@ -136,6 +137,9 @@ export default function App() {
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
+  const isRecordingRef = useRef(recorderState.isRecording);
+  isRecordingRef.current = recorderState.isRecording;
+
   const selectedVoiceRef = useRef(selectedVoice);
   selectedVoiceRef.current = selectedVoice;
 
@@ -148,6 +152,14 @@ export default function App() {
   const handleToggleCredits = (show: boolean) => {
     setShowCredits(show);
     showCreditsRef.current = show;
+    if (show) {
+      setCreditsRestartSignal((n) => n + 1);
+      canvasBroadcastRenderer.restartCredits();
+    }
+  };
+
+  const handleRestartCredits = () => {
+    canvasBroadcastRenderer.restartCredits();
   };
 
   // Handle Play / Stop Broadcast
@@ -198,7 +210,11 @@ export default function App() {
           }, 800);
         }
       },
-      { pitch: voicePitchRef.current, rate: voiceRateRef.current }
+      {
+        pitch: voicePitchRef.current,
+        rate: voiceRateRef.current,
+        forceWebAudio: isRecordingRef.current,
+      }
     );
   };
 
@@ -215,7 +231,11 @@ export default function App() {
         setIsPlaying(false);
         isPlayingRef.current = false;
       },
-      { pitch: voicePitchRef.current, rate: voiceRateRef.current }
+      {
+        pitch: voicePitchRef.current,
+        rate: voiceRateRef.current,
+        forceWebAudio: isRecordingRef.current,
+      }
     );
   };
 
@@ -225,6 +245,7 @@ export default function App() {
 
     // Stop previous audio to start cleanly with the recording
     ttsService.stopSpeaking();
+    isRecordingRef.current = true;
 
     // Explicitly resume Web Audio context on user gesture
     const ctx = lipSyncEngine.initAudioContext();
@@ -245,20 +266,25 @@ export default function App() {
 
     const canvas = canvasBroadcastRenderer.getCanvas();
     const success = await videoRecorder.startRecording(canvas, (state) => {
+      isRecordingRef.current = state.isRecording;
       setRecorderState(state);
     });
 
     if (success) {
       if (!wasShowingCredits) {
-        // Auto-start slide speech simultaneously with video recording
+        // Auto-start slide speech simultaneously with video recording via Web Audio stream
         setIsPlaying(true);
         isPlayingRef.current = true;
         playSlideSequence(activeSlideIndex);
       }
+    } else {
+      isRecordingRef.current = false;
+      canvasBroadcastRenderer.stop();
     }
   };
 
   const handleStopRecord = () => {
+    isRecordingRef.current = false;
     videoRecorder.stopRecording();
     canvasBroadcastRenderer.stop();
     ttsService.stopSpeaking();
@@ -486,6 +512,8 @@ export default function App() {
               onUpdateCreditsSettings={(updated) =>
                 setCreditsSettings((prev) => ({ ...prev, ...updated }))
               }
+              onRestartCredits={handleRestartCredits}
+              creditsRestartSignal={creditsRestartSignal}
               onStartRecord={handleStartRecord}
               onStopRecord={handleStopRecord}
               onUploadPipImage={(dataUrl) => {

@@ -85,6 +85,12 @@ export class CanvasBroadcastRenderer {
     }
   }
 
+  public restartCredits() {
+    if (this.lastShowCredits) {
+      this.creditsStartTime = performance.now();
+    }
+  }
+
   private renderFrame(
     time: number,
     slide: NewsSlide,

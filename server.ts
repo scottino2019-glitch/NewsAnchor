@@ -91,7 +91,7 @@ app.post('/api/tts/generate', async (req, res) => {
 
     for (const s of rawSentences) {
       const trimmed = s.trim();
-      if (!trimmed) continue;
+      if (!trimmed || /^[\s.,!?;:…"'()«»\-–—]+$/.test(trimmed)) continue;
       if (trimmed.length <= 160) {
         chunks.push(trimmed);
       } else {

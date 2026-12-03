@@ -8,17 +8,24 @@ export interface TTSResult {
   error?: string;
 }
 
-export class TTSService {
-  private audioCache = new Map<string, string>(); // cache text+voice to base64 audio
-  private activeUtterance: SpeechSynthesisUtterance | null = null;
+interface CachedTTSAudio {
+  chunks?: string[];
+  audioData?: string;
+}
 
-  // Speak news text with exact voice selection and natural 1.0 pitch/speed (no artificial distortion)
+export class TTSService {
+  private audioCache = new Map<string, CachedTTSAudio>();
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private activeFetchController: AbortController | null = null;
+  private speechToken = 0;
+
+  // Speak news text cleanly (uses Web Audio server TTS for Studio voices & during video recording)
   public async speakNews(
     text: string,
     voiceName: string = '',
     languageCode: string = 'it-IT',
     onEnd?: () => void,
-    options?: { pitch?: number; rate?: number }
+    options?: { pitch?: number; rate?: number; forceWebAudio?: boolean }
   ): Promise<{ source: 'browser' | 'google_tts'; duration: number }> {
     const cleanText = text.replace(/[\n\r]+/g, ' ').trim();
     if (!cleanText) {
@@ -26,36 +33,25 @@ export class TTSService {
       return { source: 'browser', duration: 0 };
     }
 
-    // Strictly natural pitch and rate defaults (1.0 = pure un-altered voice)
-    // Look for preset options for studio voices
     const studioPreset = STUDIO_CLOUD_VOICES.find(
-      (gv) => gv.id.toLowerCase() === voiceName.toLowerCase() || gv.name.toLowerCase() === voiceName.toLowerCase()
+      (gv) =>
+        gv.id.toLowerCase() === voiceName.toLowerCase() ||
+        gv.name.toLowerCase() === voiceName.toLowerCase()
     );
 
-    // Strictly natural pitch and rate defaults (or custom studio anchor preset)
     const targetPitch =
-      typeof options?.pitch === 'number' && !isNaN(options.pitch)
-        ? options.pitch
-        : studioPreset?.pitchDefault ?? (
-            voiceName.toLowerCase().includes('marco') ||
-            voiceName.toLowerCase().includes('kenji') ||
-            voiceName.toLowerCase().includes('maschile') ||
-            voiceName.toLowerCase().includes('male')
-              ? 0.85
-              : 1.05
-          );
+      typeof options?.pitch === 'number' && !isNaN(options.pitch) ? options.pitch : 1.0;
 
     const targetRate =
       typeof options?.rate === 'number' && !isNaN(options.rate)
         ? options.rate
         : studioPreset?.rateDefault ?? 1.0;
 
-    // 1. If it's a real voice installed on device/browser, ALWAYS play it directly with browser synthesis
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    // 1. Unless Web Audio is required (e.g. during video recording), check for matching installed browser voice
+    if (!options?.forceWebAudio && !studioPreset && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const voices = window.speechSynthesis.getVoices();
       const vTarget = voiceName.trim().toLowerCase();
 
-      // Find exact voice by name or voiceURI or loose match
       const matchedBrowserVoice = voices.find(
         (v) =>
           v.name.toLowerCase() === vTarget ||
@@ -75,8 +71,15 @@ export class TTSService {
       }
     }
 
-    // 2. Otherwise use Studio Google TTS audio generation via server endpoint with distinct pitch
-    return this.speakWithServerGoogleTTS(cleanText, voiceName, languageCode, onEnd, targetPitch, targetRate);
+    // 2. Use Studio Google Neural TTS audio via server endpoint + Web Audio API (recordable + FFT lip-sync)
+    return this.speakWithServerGoogleTTS(
+      cleanText,
+      voiceName,
+      languageCode,
+      onEnd,
+      targetPitch,
+      targetRate
+    );
   }
 
   // Implementation of natural browser / Android speech synthesis with watchdog timer
@@ -90,6 +93,7 @@ export class TTSService {
   ): Promise<{ source: 'browser'; duration: number }> {
     return new Promise((resolve) => {
       this.stopSpeaking();
+      const myToken = ++this.speechToken;
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -100,17 +104,14 @@ export class TTSService {
       utterance.voice = matchedVoice;
       utterance.lang = matchedVoice.lang || languageCode;
 
-      // Keep natural pitch and speed (no forced alterations)
       utterance.pitch = Math.min(2.0, Math.max(0.5, pitch));
       utterance.rate = Math.min(2.0, Math.max(0.5, rate));
 
       this.activeUtterance = utterance;
 
-      // Calculate realistic duration based on word count
       const words = text.split(/\s+/).length;
       const estimatedDuration = Math.max(2.5, (words / (135 * utterance.rate)) * 60);
 
-      // Start procedural mouth visemes matching real speech
       lipSyncEngine.startSyntheticSpeaking(text, estimatedDuration);
 
       let finished = false;
@@ -123,15 +124,18 @@ export class TTSService {
           window.clearTimeout(watchdogTimer);
           watchdogTimer = null;
         }
-        this.activeUtterance = null;
+        if (this.activeUtterance === utterance) {
+          this.activeUtterance = null;
+        }
         lipSyncEngine.stopSyntheticSpeaking();
-        if (onEnd) onEnd();
+        if (myToken === this.speechToken && onEnd) {
+          onEnd();
+        }
       };
 
       utterance.onend = finishSpeaking;
       utterance.onerror = finishSpeaking;
 
-      // Watchdog timer: Chrome speech synthesis sometimes drops onend event on longer text
       watchdogTimer = window.setTimeout(() => {
         if (!finished) {
           finishSpeaking();
@@ -143,22 +147,31 @@ export class TTSService {
     });
   }
 
-  // Google Cloud / Neural TTS server audio engine
+  // Google Cloud / Neural TTS server audio engine routed through Web Audio
   private async speakWithServerGoogleTTS(
     text: string,
     voiceName: string,
     languageCode: string,
     onEnd?: () => void,
-    pitch: number = 1.0,
+    _pitch: number = 1.0,
     rate: number = 1.0
   ): Promise<{ source: 'google_tts' | 'browser'; duration: number }> {
     this.stopSpeaking();
+    const myToken = ++this.speechToken;
+
+    const controller = new AbortController();
+    this.activeFetchController = controller;
+
+    // Keep playbackRate clean: default 1.0 for distortion-free broadcast clarity, apply user speed if changed
+    const effectiveRate =
+      typeof rate === 'number' && !isNaN(rate) ? Math.min(1.25, Math.max(0.8, rate)) : 1.0;
 
     try {
-      const cacheKey = `${languageCode}_${voiceName}_${text}`;
+      const langNorm = languageCode.slice(0, 2).toLowerCase();
+      const cacheKey = `${langNorm}_${text}`;
       let cached = this.audioCache.get(cacheKey);
-      let chunksData: string[] | null = null;
-      let audioBase64 = cached;
+      let chunksData: string[] | undefined = cached?.chunks;
+      let audioBase64: string | undefined = cached?.audioData;
 
       if (!cached) {
         const response = await fetch('/api/tts/generate', {
@@ -169,7 +182,12 @@ export class TTSService {
             language: languageCode,
             voice: voiceName,
           }),
+          signal: controller.signal,
         });
+
+        if (myToken !== this.speechToken) {
+          return { source: 'google_tts', duration: 0 };
+        }
 
         if (response.ok) {
           const data = await response.json();
@@ -178,12 +196,21 @@ export class TTSService {
           }
           if (data.audioData) {
             audioBase64 = data.audioData;
-            this.audioCache.set(cacheKey, audioBase64!);
+          }
+          if (chunksData || audioBase64) {
+            this.audioCache.set(cacheKey, {
+              chunks: chunksData,
+              audioData: audioBase64,
+            });
           }
         }
       }
 
-      // If we have separate MP3 chunks, decode each individually to guarantee pure, glitch-free audio
+      if (myToken !== this.speechToken) {
+        return { source: 'google_tts', duration: 0 };
+      }
+
+      // Decode each MP3 chunk individually for pure, glitch-free PCM concatenation
       if (chunksData && chunksData.length > 0) {
         const chunkArrayBuffers: ArrayBuffer[] = chunksData.map((b64: string) => {
           const binary = window.atob(b64);
@@ -194,13 +221,13 @@ export class TTSService {
           return bytes.buffer;
         });
 
-        const duration = await lipSyncEngine.playAudioChunks(chunkArrayBuffers, onEnd, pitch);
-        if (duration > 0) {
+        const duration = await lipSyncEngine.playAudioChunks(chunkArrayBuffers, onEnd, effectiveRate);
+        if (duration > 0 || myToken !== this.speechToken) {
           return { source: 'google_tts', duration };
         }
       }
 
-      // Fallback to single combined buffer
+      // Fallback to single buffer if chunks not present
       if (audioBase64) {
         const binaryString = window.atob(audioBase64);
         const bytes = new Uint8Array(binaryString.length);
@@ -208,13 +235,24 @@ export class TTSService {
           bytes[i] = binaryString.charCodeAt(i);
         }
 
-        const duration = await lipSyncEngine.playAudioBuffer(bytes.buffer, onEnd, pitch);
-        if (duration > 0) {
+        const duration = await lipSyncEngine.playAudioBuffer(bytes.buffer, onEnd, effectiveRate);
+        if (duration > 0 || myToken !== this.speechToken) {
           return { source: 'google_tts', duration };
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || myToken !== this.speechToken) {
+        return { source: 'google_tts', duration: 0 };
+      }
       console.warn('Server Google TTS fallback error, trying browser fallback:', err);
+    } finally {
+      if (this.activeFetchController === controller) {
+        this.activeFetchController = null;
+      }
+    }
+
+    if (myToken !== this.speechToken) {
+      return { source: 'google_tts', duration: 0 };
     }
 
     // Final fallback to any available browser voice for language if server fails
@@ -224,7 +262,7 @@ export class TTSService {
       const fallbackVoice =
         voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) || voices[0];
       if (fallbackVoice) {
-        return this.speakWithBrowserSynth(text, fallbackVoice, languageCode, pitch, rate, onEnd);
+        return this.speakWithBrowserSynth(text, fallbackVoice, languageCode, 1.0, effectiveRate, onEnd);
       }
     }
 
@@ -232,7 +270,7 @@ export class TTSService {
     return { source: 'google_tts', duration: 2.5 };
   }
 
-  // Quick audio test for selected voice with natural pitch and speed
+  // Quick audio test for selected voice
   public async previewVoice(
     voiceName: string,
     languageCode: string = 'it-IT',
@@ -242,7 +280,9 @@ export class TTSService {
     this.stopSpeaking();
 
     const studioPreset = STUDIO_CLOUD_VOICES.find(
-      (sv) => sv.id.toLowerCase() === voiceName.toLowerCase() || sv.name.toLowerCase() === voiceName.toLowerCase()
+      (sv) =>
+        sv.id.toLowerCase() === voiceName.toLowerCase() ||
+        sv.name.toLowerCase() === voiceName.toLowerCase()
     );
 
     const isMale =
@@ -261,7 +301,7 @@ export class TTSService {
             ? 'Good evening from the news desk. This is the male anchor voice for tonight broadcast.'
             : 'Good evening from the news desk. This is the female anchor voice for tonight broadcast.'));
 
-    const effectivePitch = options?.pitch ?? studioPreset?.pitchDefault ?? (isMale ? 0.85 : 1.05);
+    const effectivePitch = options?.pitch ?? 1.0;
     const effectiveRate = options?.rate ?? studioPreset?.rateDefault ?? 1.0;
 
     await this.speakNews(defaultText, voiceName, languageCode, undefined, {
@@ -271,6 +311,11 @@ export class TTSService {
   }
 
   public stopSpeaking() {
+    this.speechToken++;
+    if (this.activeFetchController) {
+      this.activeFetchController.abort();
+      this.activeFetchController = null;
+    }
     lipSyncEngine.stop();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();

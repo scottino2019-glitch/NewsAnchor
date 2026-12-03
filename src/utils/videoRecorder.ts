@@ -12,13 +12,38 @@ export class VideoRecorder {
   private recordedChunks: Blob[] = [];
   private intervalTimer: number | null = null;
   private seconds = 0;
+  private lastDownloadUrl: string | null = null;
   private onStateChange?: (state: RecorderState) => void;
+
+  private cleanupPreviousRecorder() {
+    if (this.mediaRecorder) {
+      this.mediaRecorder.ondataavailable = null;
+      this.mediaRecorder.onstop = null;
+      if (this.mediaRecorder.state !== 'inactive') {
+        try {
+          this.mediaRecorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      this.mediaRecorder = null;
+    }
+    if (this.intervalTimer) {
+      clearInterval(this.intervalTimer);
+      this.intervalTimer = null;
+    }
+  }
 
   public async startRecording(
     canvasElement: HTMLCanvasElement,
     onStateChange: (state: RecorderState) => void
   ): Promise<boolean> {
-    this.stopRecording();
+    this.cleanupPreviousRecorder();
+    if (this.lastDownloadUrl) {
+      URL.revokeObjectURL(this.lastDownloadUrl);
+      this.lastDownloadUrl = null;
+    }
+
     this.onStateChange = onStateChange;
     this.recordedChunks = [];
     this.seconds = 0;
@@ -35,38 +60,46 @@ export class VideoRecorder {
       const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
       if (audioStream) {
         const audioTracks = audioStream.getAudioTracks();
-        if (audioTracks.length > 0) {
-          audioTracks[0].enabled = true;
-          combinedTracks.push(audioTracks[0]);
+        for (const track of audioTracks) {
+          track.enabled = true;
+          combinedTracks.push(track);
         }
       }
 
       const combinedStream = new MediaStream(combinedTracks);
 
-      // Determine best supported MIME type: VP8+Opus is universally playable and lightweight
-      let mimeType = 'video/webm;codecs=vp8,opus';
-      if (!MediaRecorder.isTypeSupported(mimeType)) {
-        mimeType = 'video/webm;codecs=vp9,opus';
-        if (!MediaRecorder.isTypeSupported(mimeType)) {
-          mimeType = 'video/webm';
-        }
-      }
+      const candidates = [
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm',
+      ];
+      const mimeType = candidates.find((c) => MediaRecorder.isTypeSupported(c)) || 'video/webm';
 
-      this.mediaRecorder = new MediaRecorder(combinedStream, {
+      const recorder = new MediaRecorder(combinedStream, {
         mimeType,
-        videoBitsPerSecond: 2500000, // 2.5 Mbps high definition broadcast quality
+        videoBitsPerSecond: 2500000,
         audioBitsPerSecond: 128000,
       });
+      this.mediaRecorder = recorder;
 
-      this.mediaRecorder.ondataavailable = (event) => {
+      recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           this.recordedChunks.push(event.data);
         }
       };
 
-      this.mediaRecorder.onstop = () => {
+      recorder.onstop = () => {
+        if (this.mediaRecorder !== recorder) return;
         const blob = new Blob(this.recordedChunks, { type: mimeType });
         const url = URL.createObjectURL(blob);
+        this.lastDownloadUrl = url;
+        this.mediaRecorder = null;
+
+        if (this.intervalTimer) {
+          clearInterval(this.intervalTimer);
+          this.intervalTimer = null;
+        }
         if (this.onStateChange) {
           this.onStateChange({
             isRecording: false,
@@ -75,13 +108,9 @@ export class VideoRecorder {
             mimeType,
           });
         }
-        if (this.intervalTimer) {
-          clearInterval(this.intervalTimer);
-          this.intervalTimer = null;
-        }
       };
 
-      this.mediaRecorder.start(250); // Record in 250ms chunks
+      recorder.start(250);
 
       this.intervalTimer = window.setInterval(() => {
         this.seconds += 1;

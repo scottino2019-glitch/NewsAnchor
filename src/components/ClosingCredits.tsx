@@ -7,6 +7,8 @@ interface ClosingCreditsProps {
   channelName: string;
   onClose: () => void;
   onUpdateSettings?: (updated: Partial<CreditsSettings>) => void;
+  onRestartScroll?: () => void;
+  restartSignal?: number;
   className?: string;
 }
 
@@ -15,10 +17,25 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
   channelName,
   onClose,
   onUpdateSettings,
+  onRestartScroll,
+  restartSignal = 0,
   className = '',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [fontSize, setFontSize] = useState<CreditsFontSize>(settings.fontSize || 'large');
+  const [scrollRunId, setScrollRunId] = useState<number>(0);
+
+  useEffect(() => {
+    if (settings.fontSize) {
+      setFontSize(settings.fontSize);
+    }
+  }, [settings.fontSize]);
+
+  useEffect(() => {
+    if (restartSignal > 0) {
+      setScrollRunId((prev) => prev + 1);
+    }
+  }, [restartSignal]);
 
   // Font size scale mappings calibrated for 1280x720 broadcast canvas
   const sizeStyles = {
@@ -59,13 +76,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
   };
 
   const restartScroll = () => {
-    if (containerRef.current) {
-      const el = containerRef.current.firstElementChild as HTMLElement;
-      if (el) {
-        el.style.animation = 'none';
-        void el.offsetWidth;
-        el.style.animation = `creditsScroll ${settings.scrollDuration || 25}s linear forwards`;
-      }
+    setScrollRunId((prev) => prev + 1);
+    if (onRestartScroll) {
+      onRestartScroll();
     }
   };
 
@@ -86,8 +99,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
             DIMENSIONE TESTO:
           </span>
           <button
+            type="button"
             onClick={() => handleSizeChange('normal')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               fontSize === 'normal'
                 ? 'bg-red-600 text-white shadow-md ring-2 ring-red-400/40'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
@@ -96,8 +110,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
             Normale
           </button>
           <button
+            type="button"
             onClick={() => handleSizeChange('large')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               fontSize === 'large'
                 ? 'bg-red-600 text-white shadow-md ring-2 ring-red-400/40'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
@@ -106,8 +121,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
             Grande (Consigliato)
           </button>
           <button
+            type="button"
             onClick={() => handleSizeChange('extra_large')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               fontSize === 'extra_large'
                 ? 'bg-red-600 text-white shadow-md ring-2 ring-red-400/40'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
@@ -117,8 +133,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={onClose}
-            className="ml-2 flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-colors"
+            className="ml-2 flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
             <span>Chiudi</span>
@@ -132,6 +149,7 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
         className="relative flex-1 w-full max-w-4xl flex flex-col items-center justify-start overflow-hidden px-8"
       >
         <div
+          key={scrollRunId}
           className={`w-full text-center ${sizeStyles.spacing} animate-credits`}
           style={{
             animationDuration: `${settings.scrollDuration || 25}s`,
@@ -185,8 +203,9 @@ export const ClosingCredits: React.FC<ClosingCreditsProps> = ({
       {/* Bottom Control Bar */}
       <div className="w-full p-4 flex items-center justify-center gap-3 bg-gradient-to-t from-black via-black/90 to-transparent z-50">
         <button
+          type="button"
           onClick={restartScroll}
-          className="flex items-center gap-2 px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold transition-all shadow-lg pointer-events-auto border border-slate-700"
+          className="flex items-center gap-2 px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white text-sm font-bold transition-all shadow-lg pointer-events-auto border border-slate-700 cursor-pointer"
         >
           <RotateCcw className="w-4 h-4" />
           <span>Riavvia Scorrimento</span>
