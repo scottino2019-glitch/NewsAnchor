@@ -99,80 +99,168 @@ export class CanvasBroadcastRenderer {
     const elapsedSec = (time - this.startTime) / 1000;
 
     // 1. CLEAR & BACKGROUND
-    if (slide.customBackgroundUrl) {
+    if (slide.backgroundTheme === 'custom' && slide.customBackgroundUrl) {
       const bgImg = this.getImage(slide.customBackgroundUrl);
       if (bgImg) {
         ctx.drawImage(bgImg, 0, 0, w, h);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        ctx.fillStyle = '#0f172a';
         ctx.fillRect(0, 0, w, h);
       }
     } else if (slide.backgroundTheme === 'neutral_solid') {
-      ctx.fillStyle = slide.customBackgroundColor || '#090d16';
+      ctx.fillStyle = slide.customBackgroundColor || '#05070c';
       ctx.fillRect(0, 0, w, h);
     } else if (slide.backgroundTheme === 'neutral_gradient') {
       const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, slide.customGradientFrom || '#1e293b');
-      grad.addColorStop(1, slide.customGradientTo || '#020617');
+      grad.addColorStop(0, slide.customGradientFrom || '#475569');
+      grad.addColorStop(1, slide.customGradientTo || '#0f172a');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     } else if (slide.backgroundTheme === 'neutral_bokeh') {
       const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#18181b');
+      grad.addColorStop(0, '#2e1065');
+      grad.addColorStop(0.5, '#18181b');
       grad.addColorStop(1, '#09090b');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      // Bokeh orbs
-      ctx.fillStyle = 'rgba(100, 116, 139, 0.12)';
-      ctx.beginPath();
-      ctx.arc(w * 0.2, h * 0.3, 140, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
-      ctx.beginPath();
-      ctx.arc(w * 0.75, h * 0.35, 180, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (slide.backgroundTheme === 'breaking_red') {
+      const orbs = [
+        { x: 160, y: 150, r: 95, c: 'rgba(251, 191, 36, 0.28)' },
+        { x: 300, y: 240, r: 65, c: 'rgba(252, 211, 77, 0.22)' },
+        { x: 540, y: 180, r: 125, c: 'rgba(56, 189, 248, 0.18)' },
+        { x: 1060, y: 170, r: 110, c: 'rgba(251, 113, 133, 0.24)' },
+        { x: 930, y: 270, r: 58, c: 'rgba(255, 255, 255, 0.18)' },
+        { x: 400, y: 420, r: 88, c: 'rgba(129, 140, 248, 0.22)' },
+      ];
+      for (const orb of orbs) {
+        const g = ctx.createRadialGradient(orb.x, orb.y, 10, orb.x, orb.y, orb.r);
+        g.addColorStop(0, orb.c);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (slide.backgroundTheme === 'newsroom_classic') {
       const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#1a0508');
-      grad.addColorStop(0.5, '#2c0a0f');
-      grad.addColorStop(1, '#0d0204');
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(0.5, '#1d4ed8');
+      grad.addColorStop(1, '#0f172a');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(70, 95, 340, 360);
+      ctx.fillRect(70, 95, 340, 360);
+      ctx.strokeRect(870, 95, 340, 360);
+      ctx.fillRect(870, 95, 340, 360);
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 280, 0, Math.PI * 2);
+      ctx.moveTo(0, 485);
+      ctx.lineTo(w, 485);
       ctx.stroke();
+    } else if (slide.backgroundTheme === 'breaking_red') {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#991b1b');
+      grad.addColorStop(0.5, '#450a0a');
+      grad.addColorStop(1, '#170306');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
+      ctx.lineWidth = 2;
+      for (const r of [150, 260, 360]) {
+        ctx.beginPath();
+        ctx.arc(w / 2, 300, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.3)';
+      ctx.fillRect(0, 92, w, 28);
     } else if (slide.backgroundTheme === 'cyber_globe') {
       const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#03131e');
-      grad.addColorStop(0.5, '#052136');
-      grad.addColorStop(1, '#020a12');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
-    } else if (slide.backgroundTheme === 'financial_blue') {
-      const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#071328');
-      grad.addColorStop(0.5, '#0c1e3d');
-      grad.addColorStop(1, '#050b18');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
-    } else {
-      // neutral_studio (default clean modern studio)
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#1e293b');
-      grad.addColorStop(0.6, '#0f172a');
+      grad.addColorStop(0, '#083344');
+      grad.addColorStop(0.5, '#0b4f6c');
       grad.addColorStop(1, '#020617');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle center studio spotlight
-      const spot = ctx.createRadialGradient(w / 2, 100, 20, w / 2, 100, 450);
-      spot.addColorStop(0, 'rgba(148, 163, 184, 0.12)');
-      spot.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = spot;
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx < w; gx += 48) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy < h; gy += 48) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(640, 310, 210, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(640, 310, 115, 210, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(640, 310, 210, 65, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (slide.backgroundTheme === 'financial_blue') {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#0c4a6e');
+      grad.addColorStop(0.5, '#1e3a8a');
+      grad.addColorStop(1, '#061024');
+      ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
+
+      const bars = [80, 140, 200, 260, 320, 920, 980, 1040, 1100, 1160];
+      const heights = [120, 165, 140, 210, 255, 190, 235, 175, 260, 305];
+      bars.forEach((x, idx) => {
+        const barH = heights[idx];
+        const isGreen = idx % 3 !== 1;
+        ctx.fillStyle = isGreen ? 'rgba(16, 185, 129, 0.28)' : 'rgba(56, 189, 248, 0.28)';
+        ctx.fillRect(x, 500 - barH, 32, barH);
+      });
+
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      const pts: Array<[number, number]> = [
+        [40, 460], [180, 410], [310, 435], [460, 330], [620, 350], [790, 260], [940, 285], [1100, 190], [1240, 140],
+      ];
+      pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.stroke();
+    } else {
+      // neutral_studio (clean modern architectural studio)
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#334155');
+      grad.addColorStop(0.6, '#1e293b');
+      grad.addColorStop(1, '#0f172a');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      for (let i = 0; i < 9; i++) {
+        const rx = 50 + i * 145;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.fillRect(rx, 0, 12, h);
+      }
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, h - 175);
+      ctx.lineTo(w, h - 175);
+      ctx.stroke();
     }
 
     // 2. CLOSING CREDITS FULL SCREEN OVERLAY

@@ -454,14 +454,14 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
                   <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                     <span className="text-xs font-bold text-white flex items-center gap-1.5 font-mono">
                       <Palette className="w-3.5 h-3.5 text-slate-300" />
-                      <span>Colori Gradiente Neutro</span>
+                      <span>Colori Gradiente Studio</span>
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                       {[
-                        { label: 'Ardesia & Notte', from: '#1e293b', to: '#020617' },
-                        { label: 'Antracite Puro', from: '#27272a', to: '#09090b' },
-                        { label: 'Navy Studio', from: '#172554', to: '#020617' },
-                        { label: 'Borgogna Deep', from: '#450a0a', to: '#090203' },
+                        { label: 'Ardesia & Notte', from: '#475569', to: '#0f172a' },
+                        { label: 'Blu Reale & Navy', from: '#2563eb', to: '#090d16' },
+                        { label: 'Viola & Indaco', from: '#6d28d9', to: '#0f172a' },
+                        { label: 'Borgogna & Scuro', from: '#991b1b', to: '#090203' },
                       ].map((pal, idx) => (
                         <button
                           key={idx}
@@ -474,7 +474,7 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
                           className="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-left"
                         >
                           <div
-                            className="w-5 h-5 rounded-md shadow-xs border border-white/20"
+                            className="w-5 h-5 rounded-md shadow-xs border border-white/20 shrink-0"
                             style={{
                               background: `linear-gradient(135deg, ${pal.from}, ${pal.to})`,
                             }}
@@ -490,14 +490,14 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
                 {activeSlide.backgroundTheme === 'neutral_solid' && (
                   <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                     <span className="text-xs font-bold text-white font-mono">
-                      Colore Sfondo Pieno Neutro
+                      Colore Sfondo Pieno
                     </span>
                     <div className="flex flex-wrap gap-2 pt-1">
                       {[
-                        { label: 'Nero Assoluto', hex: '#000000' },
-                        { label: 'Nero Studio', hex: '#090d16' },
-                        { label: 'Carbone', hex: '#18181b' },
-                        { label: 'Ardesia Scura', hex: '#0f172a' },
+                        { label: 'Nero Assoluto', hex: '#05070c' },
+                        { label: 'Grigio Studio', hex: '#334155' },
+                        { label: 'Blu Broadcast', hex: '#1e3a8a' },
+                        { label: 'Verde Chroma', hex: '#065f46' },
                       ].map((c) => (
                         <button
                           key={c.hex}
