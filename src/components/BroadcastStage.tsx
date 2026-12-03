@@ -1,11 +1,11 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useState } from 'react';
 import { NewsSlide, AvatarSettings, BroadcastSettings, CreditsSettings } from '../types/news';
 import { StudioBackground } from './StudioBackground';
 import { PictureInPicture } from './PictureInPicture';
 import { AvatarRenderer } from './AvatarRenderer';
 import { BroadcastOverlay } from './BroadcastOverlay';
 import { ClosingCredits } from './ClosingCredits';
-import { Play, Pause, SkipForward, SkipBack, Maximize, Film, ScrollText, Volume2, Video } from 'lucide-react';
+import { Play, Pause, SkipForward, SkipBack, Maximize, ScrollText, Volume2, Video } from 'lucide-react';
 
 interface BroadcastStageProps {
   currentSlide: NewsSlide;
@@ -50,6 +50,33 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [stageScale, setStageScale] = useState(0.5);
+
+  const updateScale = () => {
+    if (containerRef.current) {
+      const width = containerRef.current.clientWidth;
+      if (width > 0) {
+        setStageScale(width / 1280);
+      }
+    }
+  };
+
+  useLayoutEffect(() => {
+    updateScale();
+    const el = containerRef.current;
+    if (!el) return;
+
+    const observer = new ResizeObserver(() => {
+      updateScale();
+    });
+    observer.observe(el);
+    window.addEventListener('resize', updateScale);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateScale);
+    };
+  }, []);
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -65,6 +92,7 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
   useEffect(() => {
     const handleFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
+      setTimeout(updateScale, 50);
     };
     document.addEventListener('fullscreenchange', handleFsChange);
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
@@ -78,73 +106,83 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
 
   return (
     <div className="flex flex-col w-full">
-      {/* 16:9 BROADCAST MONITOR VIEWPORT */}
+      {/* 16:9 BROADCAST MONITOR VIEWPORT (Scaled 1280x720 Stage) */}
       <div
         ref={containerRef}
         id="broadcast-stage"
         className="relative w-full aspect-video rounded-2xl overflow-hidden shadow-2xl border-4 border-slate-800 bg-black group select-none"
       >
-        {/* Safe Area Guides */}
-        <div className="absolute inset-4 border border-white/5 pointer-events-none rounded-lg" />
+        <div
+          className="absolute top-0 left-0 origin-top-left overflow-hidden"
+          style={{
+            width: 1280,
+            height: 720,
+            transform: `scale(${stageScale})`,
+          }}
+        >
+          {/* Safe Area Guides */}
+          <div className="absolute inset-4 border border-white/5 pointer-events-none rounded-lg" />
 
-        {/* 1. STUDIO BACKGROUND */}
-        <StudioBackground
-          theme={currentSlide.backgroundTheme}
-          customImageUrl={currentSlide.customBackgroundUrl}
-          customBackgroundColor={currentSlide.customBackgroundColor}
-          customGradientFrom={currentSlide.customGradientFrom}
-          customGradientTo={currentSlide.customGradientTo}
-        />
-
-        {/* 2. PICTURE-IN-PICTURE (OVER-THE-SHOULDER GRAPHIC) */}
-        <PictureInPicture
-          show={currentSlide.showPip}
-          title={currentSlide.pipTitle}
-          subtitle={currentSlide.pipSubtitle}
-          tag={currentSlide.pipTag}
-          imageUrl={currentSlide.pipImageUrl}
-          position={currentSlide.pipPosition}
-          onUploadImage={onUploadPipImage}
-        />
-
-        {/* 3. TALKING NEWS ANCHOR AVATAR */}
-        <AvatarRenderer
-          character={avatarSettings.character}
-          customAvatarUrl={avatarSettings.customAvatarUrl}
-          position={avatarSettings.position}
-          scale={avatarSettings.scale}
-          sensitivity={avatarSettings.lipSyncSensitivity}
-          mouthRange={avatarSettings.mouthMovementRange}
-          isPlaying={isPlaying}
-        />
-
-        {/* 4. BROADCAST GRAPHICS OVERLAY (LOWER THIRD & TICKER) */}
-        {!showCredits && (
-          <BroadcastOverlay
-            settings={broadcastSettings}
-            currentCategory={currentSlide.category}
-            currentHeadline={currentSlide.headline}
-            currentSubHeadline={currentSlide.subHeadline}
+          {/* 1. STUDIO BACKGROUND */}
+          <StudioBackground
+            theme={currentSlide.backgroundTheme}
+            customImageUrl={currentSlide.customBackgroundUrl}
+            customBackgroundColor={currentSlide.customBackgroundColor}
+            customGradientFrom={currentSlide.customGradientFrom}
+            customGradientTo={currentSlide.customGradientTo}
           />
-        )}
 
-        {/* 5. CLOSING CREDITS CRAWL */}
-        {showCredits && (
-          <ClosingCredits
-            settings={creditsSettings}
-            channelName={broadcastSettings.channelName}
-            onClose={() => onToggleCredits(false)}
-            onUpdateSettings={onUpdateCreditsSettings}
+          {/* 2. PICTURE-IN-PICTURE (OVER-THE-SHOULDER GRAPHIC) */}
+          <PictureInPicture
+            show={currentSlide.showPip}
+            title={currentSlide.pipTitle}
+            subtitle={currentSlide.pipSubtitle}
+            tag={currentSlide.pipTag}
+            imageUrl={currentSlide.pipImageUrl}
+            position={currentSlide.pipPosition}
+            onUploadImage={onUploadPipImage}
           />
-        )}
 
-        {/* ON-AIR RECORDING WATERMARK BADGE */}
-        {isRecording && (
-          <div className="absolute top-4 left-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-md bg-red-600/90 text-white font-mono text-xs font-bold shadow-lg animate-pulse">
-            <span className="w-2.5 h-2.5 rounded-full bg-white" />
-            <span>REC {formatRecTime(recordingSeconds)}</span>
-          </div>
-        )}
+          {/* 3. TALKING NEWS ANCHOR AVATAR */}
+          <AvatarRenderer
+            character={avatarSettings.character}
+            customAvatarUrl={avatarSettings.customAvatarUrl}
+            customMouthCoords={avatarSettings.customMouthCoords}
+            position={avatarSettings.position}
+            scale={avatarSettings.scale}
+            sensitivity={avatarSettings.lipSyncSensitivity}
+            mouthRange={avatarSettings.mouthMovementRange}
+            isPlaying={isPlaying}
+          />
+
+          {/* 4. BROADCAST GRAPHICS OVERLAY (LOWER THIRD & TICKER) */}
+          {!showCredits && (
+            <BroadcastOverlay
+              settings={broadcastSettings}
+              currentCategory={currentSlide.category}
+              currentHeadline={currentSlide.headline}
+              currentSubHeadline={currentSlide.subHeadline}
+            />
+          )}
+
+          {/* 5. CLOSING CREDITS CRAWL */}
+          {showCredits && (
+            <ClosingCredits
+              settings={creditsSettings}
+              channelName={broadcastSettings.channelName}
+              onClose={() => onToggleCredits(false)}
+              onUpdateSettings={onUpdateCreditsSettings}
+            />
+          )}
+
+          {/* ON-AIR RECORDING WATERMARK BADGE */}
+          {isRecording && (
+            <div className="absolute top-5 left-5 z-50 flex items-center gap-2 px-3 py-1.5 rounded-md bg-red-600/90 text-white font-mono text-xs font-bold shadow-lg animate-pulse">
+              <span className="w-2.5 h-2.5 rounded-full bg-white" />
+              <span>REC {formatRecTime(recordingSeconds)}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* BROADCAST CONTROL DECK BAR */}

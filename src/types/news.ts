@@ -63,9 +63,16 @@ export interface NewsSlide {
 export type AvatarCharacter = 'elena' | 'marco' | 'sophia' | 'kenji' | 'anastasia' | 'custom';
 export type AvatarPosition = 'desk_center' | 'desk_right' | 'desk_left' | 'full_body';
 
+export interface CustomMouthCoords {
+  x: number; // 0 to 1 normalized horizontal center inside 896x1200 frame
+  y: number; // 0 to 1 normalized vertical center inside 896x1200 frame
+  w: number; // 0.03 to 0.25 normalized mouth width inside 896x1200 frame
+}
+
 export interface AvatarSettings {
   character: AvatarCharacter;
   customAvatarUrl?: string;
+  customMouthCoords?: CustomMouthCoords;
   position: AvatarPosition;
   scale: number;
   lipSyncSensitivity: number; // 0.5 to 2.0

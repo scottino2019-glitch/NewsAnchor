@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react';
-import { AvatarCharacter, AvatarPosition } from '../types/news';
+import { AvatarCharacter, AvatarPosition, CustomMouthCoords } from '../types/news';
 import { AVATAR_PROFILES } from '../data/stockAssets';
 import { lipSyncEngine } from '../utils/audioLipSync';
 
 interface AvatarRendererProps {
   character: AvatarCharacter;
   customAvatarUrl?: string;
+  customMouthCoords?: CustomMouthCoords;
   position: AvatarPosition;
   scale?: number;
   sensitivity?: number;
@@ -18,6 +19,7 @@ interface AvatarRendererProps {
 export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   character = 'elena',
   customAvatarUrl,
+  customMouthCoords,
   position = 'desk_center',
   scale = 1.0,
   sensitivity = 1.0,
@@ -36,13 +38,16 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   const profile = AVATAR_PROFILES.find((p) => p.id === character) || AVATAR_PROFILES[0];
   const activePhoto =
     character === 'custom' && customAvatarUrl ? customAvatarUrl : profile.photoUrl;
+  const activeMouthCoords =
+    character === 'custom' && customMouthCoords ? customMouthCoords : profile.mouthCoords;
 
   useEffect(() => {
     const startTime = performance.now();
-    const mc = profile.mouthCoords;
+    const mc = activeMouthCoords;
     const baseMouthCenterX = mc.x * 896;
     const baseMouthCenterY = mc.y * 1200;
     const baseMouthHalfW = mc.w * 896 * 0.5;
+    const widthScale = Math.max(0.7, Math.min(2.5, mc.w / 0.08));
 
     const loop = (time: number) => {
       // 1. Update lip sync from audio engine
@@ -61,25 +66,31 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
         containerRef.current.style.transform = `scale(${scale}) translateY(${breathVal * 0.4}px) rotate(${speechNod * 0.25}deg)`;
       }
 
-      // 3. Mouth coordinates and paths
-      const mouthOpacity = Math.max(0, Math.min(0.85, (viseme.openness - 0.07) * 4.5));
+      // 3. Mouth coordinates and paths in 896x1200 SVG coordinate space
+      const isPressedM = viseme.viseme === 'pressed_m' && lipSyncEngine.getIsPlaying();
+      const mouthOpacity = isPressedM
+        ? 0.72
+        : Math.max(0, Math.min(0.92, (viseme.openness - 0.04) * 5.2));
 
       if (mouthGroupRef.current) {
-        if (mouthOpacity <= 0.05) {
+        if (mouthOpacity <= 0.04) {
           mouthGroupRef.current.style.opacity = '0';
         } else {
           mouthGroupRef.current.style.opacity = String(mouthOpacity);
 
           const mouthCenterX = baseMouthCenterX;
-          const mouthCenterY = baseMouthCenterY + (viseme.jawDrop || 0) * 1.5;
-          const mouthHalfW = baseMouthHalfW * (0.92 + viseme.width * 0.12);
-          const mouthH = Math.min(6.5, viseme.openness * 14 * mouthRange);
+          const mouthCenterY = baseMouthCenterY + (viseme.jawDrop || 0) * 10 * widthScale;
+          const widthMultiplier = 0.68 + viseme.width * 0.52;
+          const mouthHalfW = baseMouthHalfW * widthMultiplier;
+          const mouthH = isPressedM
+            ? 2.2 * widthScale
+            : Math.min(44 * widthScale, viseme.openness * 64 * widthScale);
 
           const leftCornerX = mouthCenterX - mouthHalfW;
           const rightCornerX = mouthCenterX + mouthHalfW;
           const cornerY = mouthCenterY;
-          const upperLipPeakY = mouthCenterY - mouthH * 0.45;
-          const lowerLipBottomY = mouthCenterY + mouthH * 0.75;
+          const upperLipPeakY = mouthCenterY - mouthH * 0.32;
+          const lowerLipBottomY = mouthCenterY + mouthH * 0.78;
 
           const mouthCavityPath = `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${upperLipPeakY} ${rightCornerX} ${cornerY} Q ${mouthCenterX} ${lowerLipBottomY} ${leftCornerX} ${cornerY} Z`;
           if (mouthCavityRef.current) {
@@ -87,10 +98,13 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
           }
 
           if (teethRef.current) {
-            if (viseme.teethVisible > 0.2 && viseme.openness > 0.12) {
-              const teethPath = `M ${mouthCenterX - mouthHalfW * 0.55} ${upperLipPeakY + 1} Q ${mouthCenterX} ${upperLipPeakY + 2.5} ${mouthCenterX + mouthHalfW * 0.55} ${upperLipPeakY + 1}`;
+            if (!isPressedM && viseme.teethVisible > 0.2 && mouthH > 6.5) {
+              const teethW = mouthHalfW * 0.68;
+              const teethTopY = upperLipPeakY + mouthH * 0.14;
+              const teethBotY = upperLipPeakY + Math.min(mouthH * 0.48, 9 * widthScale);
+              const teethPath = `M ${mouthCenterX - teethW} ${teethTopY} Q ${mouthCenterX} ${teethTopY - 1.5} ${mouthCenterX + teethW} ${teethTopY} L ${mouthCenterX + teethW * 0.88} ${teethBotY} Q ${mouthCenterX} ${teethBotY + 1.5} ${mouthCenterX - teethW * 0.88} ${teethBotY} Z`;
               teethRef.current.setAttribute('d', teethPath);
-              teethRef.current.style.opacity = '0.9';
+              teethRef.current.style.opacity = String(Math.min(0.92, viseme.teethVisible));
             } else {
               teethRef.current.style.opacity = '0';
             }
@@ -99,15 +113,17 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
           if (upperLipRef.current) {
             upperLipRef.current.setAttribute(
               'd',
-              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${upperLipPeakY - 0.5} ${rightCornerX} ${cornerY}`
+              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${upperLipPeakY - 1.2 * widthScale} ${rightCornerX} ${cornerY}`
             );
+            upperLipRef.current.setAttribute('stroke-width', String(3 * widthScale));
           }
 
           if (lowerLipRef.current) {
             lowerLipRef.current.setAttribute(
               'd',
-              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${lowerLipBottomY + 1} ${rightCornerX} ${cornerY}`
+              `M ${leftCornerX} ${cornerY} Q ${mouthCenterX} ${lowerLipBottomY + 1.8 * widthScale} ${rightCornerX} ${cornerY}`
             );
+            lowerLipRef.current.setAttribute('stroke-width', String(3.4 * widthScale));
           }
         }
       }
@@ -122,14 +138,14 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [profile, sensitivity, mouthRange, scale]);
+  }, [profile, activeMouthCoords.x, activeMouthCoords.y, activeMouthCoords.w, sensitivity, mouthRange, scale]);
 
   // Horizontal position alignment
   let posClass = 'justify-center items-end';
   if (position === 'desk_left') {
-    posClass = 'justify-start pl-8 md:pl-16 items-end';
+    posClass = 'justify-start pl-16 items-end';
   } else if (position === 'desk_right') {
-    posClass = 'justify-end pr-8 md:pr-16 items-end';
+    posClass = 'justify-end pr-16 items-end';
   }
 
   return (
@@ -157,24 +173,21 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
           >
             <defs>
               <radialGradient id="mouthInteriorPhoto" cx="50%" cy="30%" r="60%">
-                <stop offset="0%" stopColor="#300a12" />
-                <stop offset="65%" stopColor="#180408" />
+                <stop offset="0%" stopColor="#3d0c16" />
+                <stop offset="65%" stopColor="#1c0409" />
                 <stop offset="100%" stopColor="#080103" />
               </radialGradient>
             </defs>
 
             {/* Speaking Dynamic Mouth */}
             <g ref={mouthGroupRef} style={{ opacity: 0 }}>
-              {/* 1. Subtle, Soft Mouth Interior Shadow */}
-              <path ref={mouthCavityRef} fill="url(#mouthInteriorPhoto)" opacity="0.82" />
+              {/* 1. Mouth Interior Shadow */}
+              <path ref={mouthCavityRef} fill="url(#mouthInteriorPhoto)" opacity="0.92" />
 
-              {/* 2. Gentle Upper Teeth Peeking */}
+              {/* 2. Natural Upper Teeth */}
               <path
                 ref={teethRef}
-                stroke="#ffffff"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                fill="none"
+                fill="#f8fafc"
                 style={{ opacity: 0 }}
               />
 
@@ -182,18 +195,18 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
               <path
                 ref={upperLipRef}
                 stroke="#9f3747"
-                strokeWidth="1.4"
+                strokeWidth="3"
                 strokeLinecap="round"
                 fill="none"
-                opacity="0.55"
+                opacity="0.72"
               />
               <path
                 ref={lowerLipRef}
                 stroke="#b54356"
-                strokeWidth="1.6"
+                strokeWidth="3.4"
                 strokeLinecap="round"
                 fill="none"
-                opacity="0.6"
+                opacity="0.76"
               />
             </g>
           </svg>

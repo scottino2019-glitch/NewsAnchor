@@ -217,8 +217,8 @@ export class CanvasBroadcastRenderer {
 
     let pipW = 340;
     let pipH = 220;
-    let pipX = w - pipW - 32;
-    let pipY = 24;
+    let pipX = w - pipW - 24;
+    let pipY = 74;
     let titleFontSize = 13;
     let subtitleFontSize = 11;
     let captionH = 48;
@@ -226,24 +226,24 @@ export class CanvasBroadcastRenderer {
     if (position === 'top_left') {
       pipW = 340;
       pipH = 220;
-      pipX = 32;
-      pipY = 24;
+      pipX = 24;
+      pipY = 74;
       captionH = 48;
       titleFontSize = 13;
       subtitleFontSize = 11;
     } else if (position === 'corner_large') {
-      pipW = 430;
-      pipH = 275;
-      pipX = w - pipW - 32;
-      pipY = 26;
+      pipW = 410;
+      pipH = 265;
+      pipX = w - pipW - 24;
+      pipY = 74;
       captionH = 54;
       titleFontSize = 15;
       subtitleFontSize = 12;
     } else if (position === 'split_screen') {
-      pipW = 540;
-      pipH = 440;
-      pipX = w - pipW - 28;
-      pipY = 24;
+      pipW = 510;
+      pipH = 380;
+      pipX = w - pipW - 24;
+      pipY = 74;
       captionH = 62;
       titleFontSize = 16;
       subtitleFontSize = 13;
@@ -251,8 +251,8 @@ export class CanvasBroadcastRenderer {
       // 'top_right' (default)
       pipW = 340;
       pipH = 220;
-      pipX = w - pipW - 32;
-      pipY = 24;
+      pipX = w - pipW - 24;
+      pipY = 74;
       captionH = 48;
       titleFontSize = 13;
       subtitleFontSize = 11;
@@ -423,12 +423,22 @@ export class CanvasBroadcastRenderer {
     // Anchor portrait
     const anchorImg = this.getImage(activePhoto);
     if (anchorImg) {
-      // 1. Draw photorealistic presenter portrait
+      // 1. Draw photorealistic presenter portrait with object-cover cropping matching AvatarRenderer
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(targetX, targetY, targetW, targetH, 18);
       ctx.clip();
-      ctx.drawImage(anchorImg, targetX, targetY, targetW, targetH);
+      const imgAspect = anchorImg.naturalWidth / anchorImg.naturalHeight;
+      const boxAspect = targetW / targetH;
+      let sx = 0, sy = 0, sw = anchorImg.naturalWidth, sh = anchorImg.naturalHeight;
+      if (imgAspect > boxAspect) {
+        sw = anchorImg.naturalHeight * boxAspect;
+        sx = (anchorImg.naturalWidth - sw) / 2;
+      } else {
+        sh = anchorImg.naturalWidth / boxAspect;
+        sy = (anchorImg.naturalHeight - sh) / 2;
+      }
+      ctx.drawImage(anchorImg, sx, sy, sw, sh, targetX, targetY, targetW, targetH);
       ctx.restore();
 
       // Portrait border
@@ -438,59 +448,78 @@ export class CanvasBroadcastRenderer {
       ctx.roundRect(targetX, targetY, targetW, targetH, 18);
       ctx.stroke();
 
-      // 2. Synchronized dynamic mouth overlay - Subtle and naturally proportioned
-      const mouthOpacity = Math.max(0, Math.min(0.85, (viseme.openness - 0.07) * 4.5));
-      if (mouthOpacity > 0.05) {
+      // 2. Synchronized dynamic mouth overlay matching AvatarRenderer
+      const isPressedM = viseme.viseme === 'pressed_m' && lipSyncEngine.getIsPlaying();
+      const mouthOpacity = isPressedM
+        ? 0.72
+        : Math.max(0, Math.min(0.92, (viseme.openness - 0.04) * 5.2));
+      if (mouthOpacity > 0.04) {
         ctx.save();
         ctx.globalAlpha = mouthOpacity;
 
-        const mc = profile.mouthCoords;
+        const mc =
+          avatar.character === 'custom' && avatar.customMouthCoords
+            ? avatar.customMouthCoords
+            : profile.mouthCoords;
+        const svgToCanvasScale = targetH / 1200;
+        const widthScale = Math.max(0.7, Math.min(2.5, mc.w / 0.08));
         const mouthCenterX = targetX + mc.x * targetW;
-        const mouthCenterY = targetY + mc.y * targetH + (viseme.jawDrop || 0) * 1.5;
+        const mouthCenterY = targetY + mc.y * targetH + (viseme.jawDrop || 0) * 10 * widthScale * svgToCanvasScale;
 
-        // Anatomically proportionate half-width
-        const mouthHalfW = (mc.w * targetW * 0.5) * (0.92 + viseme.width * 0.12);
-        // Subtle restrained vertical opening (max 6.5px)
-        const mouthH = Math.min(6.5, viseme.openness * 14 * (avatar.mouthMovementRange || 1.0));
+        const widthMultiplier = 0.68 + viseme.width * 0.52;
+        const mouthHalfW = (mc.w * targetW * 0.5) * widthMultiplier;
+        const mouthH = isPressedM
+          ? 2.2 * widthScale * svgToCanvasScale
+          : Math.min(44 * widthScale * svgToCanvasScale, viseme.openness * 64 * widthScale * svgToCanvasScale);
 
         const leftCornerX = mouthCenterX - mouthHalfW;
         const rightCornerX = mouthCenterX + mouthHalfW;
         const cornerY = mouthCenterY;
 
-        const upperLipPeakY = mouthCenterY - mouthH * 0.45;
-        const lowerLipBottomY = mouthCenterY + mouthH * 0.75;
+        const upperLipPeakY = mouthCenterY - mouthH * 0.32;
+        const lowerLipBottomY = mouthCenterY + mouthH * 0.78;
 
-        // Subtle dark interior cavity
-        ctx.fillStyle = 'rgba(40, 12, 16, 0.85)';
+        // Mouth interior cavity
+        ctx.fillStyle = 'rgba(42, 10, 16, 0.92)';
         ctx.beginPath();
         ctx.moveTo(leftCornerX, cornerY);
         ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY, rightCornerX, cornerY);
         ctx.quadraticCurveTo(mouthCenterX, lowerLipBottomY, leftCornerX, cornerY);
         ctx.fill();
 
-        // Delicate upper teeth peeking
-        if (viseme.teethVisible > 0.2 && viseme.openness > 0.12) {
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.6;
+        // Natural upper teeth
+        if (!isPressedM && viseme.teethVisible > 0.2 && mouthH > 6.5 * svgToCanvasScale) {
+          const teethW = mouthHalfW * 0.68;
+          const teethTopY = upperLipPeakY + mouthH * 0.14;
+          const teethBotY = upperLipPeakY + Math.min(mouthH * 0.48, 9 * widthScale * svgToCanvasScale);
+          ctx.save();
+          ctx.globalAlpha = mouthOpacity * Math.min(0.92, viseme.teethVisible);
+          ctx.fillStyle = '#f8fafc';
           ctx.beginPath();
-          ctx.moveTo(mouthCenterX - mouthHalfW * 0.55, upperLipPeakY + 1);
-          ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY + 2.5, mouthCenterX + mouthHalfW * 0.55, upperLipPeakY + 1);
-          ctx.stroke();
+          ctx.moveTo(mouthCenterX - teethW, teethTopY);
+          ctx.quadraticCurveTo(mouthCenterX, teethTopY - 1.5 * svgToCanvasScale, mouthCenterX + teethW, teethTopY);
+          ctx.lineTo(mouthCenterX + teethW * 0.88, teethBotY);
+          ctx.quadraticCurveTo(mouthCenterX, teethBotY + 1.5 * svgToCanvasScale, mouthCenterX - teethW * 0.88, teethBotY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
         }
 
         // Soft natural lip contour lines
-        ctx.strokeStyle = 'rgba(159, 55, 71, 0.55)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = 'rgba(159, 55, 71, 0.72)';
+        ctx.lineWidth = 3 * widthScale * svgToCanvasScale;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(leftCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY - 0.5, rightCornerX, cornerY);
+        ctx.quadraticCurveTo(mouthCenterX, upperLipPeakY - 1.2 * widthScale * svgToCanvasScale, rightCornerX, cornerY);
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(181, 67, 86, 0.6)';
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = 'rgba(181, 67, 86, 0.76)';
+        ctx.lineWidth = 3.4 * widthScale * svgToCanvasScale;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(leftCornerX, cornerY);
-        ctx.quadraticCurveTo(mouthCenterX, lowerLipBottomY + 1, rightCornerX, cornerY);
+        ctx.quadraticCurveTo(mouthCenterX, lowerLipBottomY + 1.8 * widthScale * svgToCanvasScale, rightCornerX, cornerY);
         ctx.stroke();
 
         ctx.restore();

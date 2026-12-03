@@ -46,10 +46,11 @@ export default function App() {
   // State: Avatar Settings
   const [avatarSettings, setAvatarSettings] = useState<AvatarSettings>({
     character: 'elena',
+    customMouthCoords: { x: 0.5, y: 0.44, w: 0.09 },
     position: 'desk_center',
     scale: 1.0,
-    lipSyncSensitivity: 0.8,
-    mouthMovementRange: 0.65,
+    lipSyncSensitivity: 1.0,
+    mouthMovementRange: 0.9,
     blinkRate: 18,
     headMovement: true,
   });
@@ -456,184 +457,193 @@ export default function App() {
         </div>
       </header>
 
-      {/* 2. MAIN STUDIO WORKSPACE */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 space-y-6">
-        {/* 16:9 BROADCAST MONITOR VIEWPORT & PLAYBACK DECK */}
-        <BroadcastStage
-          currentSlide={currentSlide}
-          currentSlideIndex={activeSlideIndex}
-          totalSlides={slides.length}
-          isPlaying={isPlaying}
-          onPlayToggle={handleTogglePlay}
-          onNextSlide={() => {
-            if (activeSlideIndex < slides.length - 1) {
-              setActiveSlideIndex(activeSlideIndex + 1);
-            }
-          }}
-          onPrevSlide={() => {
-            if (activeSlideIndex > 0) {
-              setActiveSlideIndex(activeSlideIndex - 1);
-            }
-          }}
-          avatarSettings={avatarSettings}
-          broadcastSettings={broadcastSettings}
-          creditsSettings={creditsSettings}
-          showCredits={showCredits}
-          onToggleCredits={handleToggleCredits}
-          onUpdateCreditsSettings={(updated) =>
-            setCreditsSettings((prev) => ({ ...prev, ...updated }))
-          }
-          onStartRecord={handleStartRecord}
-          onStopRecord={handleStopRecord}
-          onUploadPipImage={(dataUrl) => {
-            setSlides((prev) => {
-              const next = [...prev];
-              next[activeSlideIndex] = {
-                ...next[activeSlideIndex],
-                showPip: true,
-                pipImageUrl: dataUrl,
-              };
-              slidesRef.current = next;
-              activeSlideRef.current = next[activeSlideIndex];
-              return next;
-            });
-          }}
-          isRecording={recorderState.isRecording}
-          recordingSeconds={recorderState.recordedSeconds}
-        />
-
-        {/* 3. STUDIO CONTROL TABS */}
-        <div className="flex border-b border-slate-800 overflow-x-auto gap-2 pb-1 scrollbar-none">
-          {[
-            { id: 'slides', label: 'Scaletta Notizie (Slide)', icon: Layers },
-            { id: 'avatar', label: 'Avatar & Sincronizzazione Labiale', icon: UserCheck },
-            { id: 'speech', label: 'Sintesi Vocale Google TTS Multilingue', icon: Globe },
-            { id: 'graphics', label: 'Grafiche TV, Logo & Ticker', icon: Palette },
-            { id: 'credits', label: 'Titoli di Coda (Outro Roll)', icon: ScrollText },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all ${
-                  isActive
-                    ? 'bg-red-600/15 text-red-400 border border-red-500/40 shadow-xs'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-900 border border-transparent'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* TAB PANELS */}
-        <div className="space-y-6">
-          {activeTab === 'slides' && (
-            <SlideManager
-              slides={slides}
-              activeSlideIndex={activeSlideIndex}
-              onSelectSlide={(idx) => {
-                setActiveSlideIndex(idx);
-                setShowCredits(false);
-              }}
-              onUpdateSlide={(idx, updated) => {
-                const next = [...slides];
-                next[idx] = { ...next[idx], ...updated };
-                slidesRef.current = next;
-                if (idx === activeSlideIndex) {
-                  activeSlideRef.current = next[idx];
-                }
-                setSlides(next);
-              }}
-              onAddSlide={handleAddSlide}
-              onDuplicateSlide={handleDuplicateSlide}
-              onDeleteSlide={handleDeleteSlide}
-              onMoveSlide={handleMoveSlide}
-              onPreviewSlideSpeech={handlePreviewSlideSpeech}
-              onApplyBackgroundToAll={(bgSettings) => {
-                setSlides((prev) => prev.map((s) => ({ ...s, ...bgSettings })));
-              }}
+      {/* 2. MAIN STUDIO WORKSPACE (SPLIT VIEW: PREVIEW LEFT, CONTROLS RIGHT) */}
+      <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 md:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT COLUMN: STICKY 16:9 BROADCAST MONITOR & PLAYBACK DECK */}
+          <section className="lg:col-span-6 xl:col-span-6 lg:sticky lg:top-20 space-y-4">
+            <BroadcastStage
+              currentSlide={currentSlide}
+              currentSlideIndex={activeSlideIndex}
+              totalSlides={slides.length}
               isPlaying={isPlaying}
-            />
-          )}
-
-          {activeTab === 'avatar' && (
-            <AvatarSettingsPanel
-              settings={avatarSettings}
-              onChange={(updated) => {
-                setAvatarSettings((prev) => ({ ...prev, ...updated }));
-                if (updated.character) {
-                  const isMale = ['marco', 'kenji'].includes(updated.character);
-                  setVoiceGender(isMale ? 'male' : 'female');
-                  if (isMale) {
-                    setSelectedVoice((prev) => {
-                      const lower = prev.toLowerCase();
-                      if (!lower.includes('marco') && !lower.includes('kenji') && !lower.includes('cosimo') && !lower.includes('luca') && !lower.includes('male') && !lower.includes('david')) {
-                        return 'studio-it-marco';
-                      }
-                      return prev;
-                    });
-                  } else {
-                    setSelectedVoice((prev) => {
-                      const lower = prev.toLowerCase();
-                      if (lower.includes('marco') || lower.includes('kenji')) {
-                        return 'studio-it-elena';
-                      }
-                      return prev;
-                    });
-                  }
+              onPlayToggle={handleTogglePlay}
+              onNextSlide={() => {
+                if (activeSlideIndex < slides.length - 1) {
+                  setActiveSlideIndex(activeSlideIndex + 1);
                 }
               }}
-            />
-          )}
-
-          {activeTab === 'speech' && (
-            <SpeechSettingsPanel
-              selectedLanguage={selectedLanguage}
-              onSelectLanguage={(lang) => {
-                setSelectedLanguage(lang);
+              onPrevSlide={() => {
+                if (activeSlideIndex > 0) {
+                  setActiveSlideIndex(activeSlideIndex - 1);
+                }
               }}
-              selectedVoice={selectedVoice}
-              onSelectVoice={(v) => {
-                setSelectedVoice(v);
-              }}
-              voiceGender={voiceGender}
-              onChangeVoiceGender={(gender) => {
-                setVoiceGender(gender);
-              }}
-              speechStyle={speechStyle}
-              onSelectSpeechStyle={(st) => setSpeechStyle(st)}
-              voicePitch={voicePitch}
-              onChangeVoicePitch={setVoicePitch}
-              voiceRate={voiceRate}
-              onChangeVoiceRate={setVoiceRate}
-              onTranslateAllSlides={handleTranslateAllSlides}
-              isTranslating={isTranslating}
-            />
-          )}
-
-          {activeTab === 'graphics' && (
-            <BroadcastBrandingPanel
-              settings={broadcastSettings}
-              onChange={(updated) =>
-                setBroadcastSettings((prev) => ({ ...prev, ...updated }))
-              }
-            />
-          )}
-
-          {activeTab === 'credits' && (
-            <CreditsEditorPanel
-              settings={creditsSettings}
-              onChange={(updated) =>
+              avatarSettings={avatarSettings}
+              broadcastSettings={broadcastSettings}
+              creditsSettings={creditsSettings}
+              showCredits={showCredits}
+              onToggleCredits={handleToggleCredits}
+              onUpdateCreditsSettings={(updated) =>
                 setCreditsSettings((prev) => ({ ...prev, ...updated }))
               }
-              onPreviewCredits={() => handleToggleCredits(true)}
+              onStartRecord={handleStartRecord}
+              onStopRecord={handleStopRecord}
+              onUploadPipImage={(dataUrl) => {
+                setSlides((prev) => {
+                  const next = [...prev];
+                  next[activeSlideIndex] = {
+                    ...next[activeSlideIndex],
+                    showPip: true,
+                    pipImageUrl: dataUrl,
+                  };
+                  slidesRef.current = next;
+                  activeSlideRef.current = next[activeSlideIndex];
+                  return next;
+                });
+              }}
+              isRecording={recorderState.isRecording}
+              recordingSeconds={recorderState.recordedSeconds}
             />
-          )}
+          </section>
+
+          {/* RIGHT COLUMN: TABBED STUDIO CONTROLS */}
+          <section className="lg:col-span-6 xl:col-span-6 min-w-0 space-y-4">
+            {/* STUDIO CONTROL TABS */}
+            <div className="lg:sticky lg:top-20 z-30 bg-slate-950/95 backdrop-blur-md pt-0.5 pb-2 border-b border-slate-800">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'slides', label: 'Scaletta Slide', icon: Layers },
+                  { id: 'avatar', label: 'Avatar & Labiale', icon: UserCheck },
+                  { id: 'speech', label: 'Voce & Lingua', icon: Globe },
+                  { id: 'graphics', label: 'Grafiche & Ticker', icon: Palette },
+                  { id: 'credits', label: 'Titoli di Coda', icon: ScrollText },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id as any)}
+                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl font-bold text-xs whitespace-nowrap transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-red-600/20 text-red-400 border border-red-500/50 shadow-xs'
+                          : 'text-slate-400 hover:text-white bg-slate-900/70 hover:bg-slate-900 border border-slate-800/80'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* TAB PANELS */}
+            <div className="space-y-6">
+              {activeTab === 'slides' && (
+                <SlideManager
+                  slides={slides}
+                  activeSlideIndex={activeSlideIndex}
+                  onSelectSlide={(idx) => {
+                    setActiveSlideIndex(idx);
+                    setShowCredits(false);
+                  }}
+                  onUpdateSlide={(idx, updated) => {
+                    const next = [...slides];
+                    next[idx] = { ...next[idx], ...updated };
+                    slidesRef.current = next;
+                    if (idx === activeSlideIndex) {
+                      activeSlideRef.current = next[idx];
+                    }
+                    setSlides(next);
+                  }}
+                  onAddSlide={handleAddSlide}
+                  onDuplicateSlide={handleDuplicateSlide}
+                  onDeleteSlide={handleDeleteSlide}
+                  onMoveSlide={handleMoveSlide}
+                  onPreviewSlideSpeech={handlePreviewSlideSpeech}
+                  onApplyBackgroundToAll={(bgSettings) => {
+                    setSlides((prev) => prev.map((s) => ({ ...s, ...bgSettings })));
+                  }}
+                  isPlaying={isPlaying}
+                />
+              )}
+
+              {activeTab === 'avatar' && (
+                <AvatarSettingsPanel
+                  settings={avatarSettings}
+                  onChange={(updated) => {
+                    setAvatarSettings((prev) => ({ ...prev, ...updated }));
+                    if (updated.character) {
+                      const isMale = ['marco', 'kenji'].includes(updated.character);
+                      setVoiceGender(isMale ? 'male' : 'female');
+                      if (isMale) {
+                        setSelectedVoice((prev) => {
+                          const lower = prev.toLowerCase();
+                          if (!lower.includes('marco') && !lower.includes('kenji') && !lower.includes('cosimo') && !lower.includes('luca') && !lower.includes('male') && !lower.includes('david')) {
+                            return 'studio-it-marco';
+                          }
+                          return prev;
+                        });
+                      } else {
+                        setSelectedVoice((prev) => {
+                          const lower = prev.toLowerCase();
+                          if (lower.includes('marco') || lower.includes('kenji')) {
+                            return 'studio-it-elena';
+                          }
+                          return prev;
+                        });
+                      }
+                    }
+                  }}
+                />
+              )}
+
+              {activeTab === 'speech' && (
+                <SpeechSettingsPanel
+                  selectedLanguage={selectedLanguage}
+                  onSelectLanguage={(lang) => {
+                    setSelectedLanguage(lang);
+                  }}
+                  selectedVoice={selectedVoice}
+                  onSelectVoice={(v) => {
+                    setSelectedVoice(v);
+                  }}
+                  voiceGender={voiceGender}
+                  onChangeVoiceGender={(gender) => {
+                    setVoiceGender(gender);
+                  }}
+                  speechStyle={speechStyle}
+                  onSelectSpeechStyle={(st) => setSpeechStyle(st)}
+                  voicePitch={voicePitch}
+                  onChangeVoicePitch={setVoicePitch}
+                  voiceRate={voiceRate}
+                  onChangeVoiceRate={setVoiceRate}
+                  onTranslateAllSlides={handleTranslateAllSlides}
+                  isTranslating={isTranslating}
+                />
+              )}
+
+              {activeTab === 'graphics' && (
+                <BroadcastBrandingPanel
+                  settings={broadcastSettings}
+                  onChange={(updated) =>
+                    setBroadcastSettings((prev) => ({ ...prev, ...updated }))
+                  }
+                />
+              )}
+
+              {activeTab === 'credits' && (
+                <CreditsEditorPanel
+                  settings={creditsSettings}
+                  onChange={(updated) =>
+                    setCreditsSettings((prev) => ({ ...prev, ...updated }))
+                  }
+                  onPreviewCredits={() => handleToggleCredits(true)}
+                />
+              )}
+            </div>
+          </section>
         </div>
       </main>
 

@@ -39,13 +39,17 @@ export const PictureInPicture: React.FC<PictureInPictureProps> = ({
     }
   };
 
-  let posStyles = 'top-6 right-8 w-72 md:w-84';
+  let posStyles = 'top-[74px] right-6 w-[340px]';
+  let imageHeightClass = 'h-[175px]';
   if (position === 'top_left') {
-    posStyles = 'top-6 left-8 w-72 md:w-84';
+    posStyles = 'top-[74px] left-6 w-[340px]';
+    imageHeightClass = 'h-[175px]';
   } else if (position === 'corner_large') {
-    posStyles = 'top-8 right-8 w-80 md:w-96';
+    posStyles = 'top-[74px] right-6 w-[410px]';
+    imageHeightClass = 'h-[210px]';
   } else if (position === 'split_screen') {
-    posStyles = 'top-6 right-6 w-1/2 max-w-lg h-[65%]';
+    posStyles = 'top-[74px] right-6 w-[510px]';
+    imageHeightClass = 'h-[310px]';
   }
 
   return (
@@ -66,7 +70,7 @@ export const PictureInPicture: React.FC<PictureInPictureProps> = ({
 
         <div className="relative">
           {/* Main Visual Image Area */}
-          <div className="relative w-full h-44 md:h-52 bg-slate-950 overflow-hidden group/image">
+          <div className={`relative w-full ${imageHeightClass} bg-slate-950 overflow-hidden group/image`}>
             {imageUrl ? (
               <img
                 src={imageUrl}
@@ -108,12 +112,12 @@ export const PictureInPicture: React.FC<PictureInPictureProps> = ({
           </div>
 
           {/* LOWER CAPTION BAR */}
-          <div className="p-3 bg-gradient-to-b from-slate-900 to-slate-950 border-t border-slate-800">
-            <h4 className="text-white font-black text-sm md:text-base tracking-wide uppercase line-clamp-1 drop-shadow">
+          <div className="px-3 py-2.5 bg-gradient-to-b from-slate-900 to-slate-950 border-t border-slate-800">
+            <h4 className="text-white font-black text-sm tracking-wide uppercase line-clamp-1 drop-shadow">
               {title || 'IMMAGINE FOCUS'}
             </h4>
             {subtitle && (
-              <p className="text-slate-200 text-xs mt-0.5 line-clamp-2 font-semibold">
+              <p className="text-slate-200 text-xs mt-0.5 line-clamp-1 font-semibold">
                 {subtitle}
               </p>
             )}

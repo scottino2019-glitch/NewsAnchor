@@ -13,7 +13,7 @@ export interface DetailedViseme {
 
 export const REST_VISEME: DetailedViseme = {
   viseme: 'rest',
-  openness: 0.05,
+  openness: 0.02,
   width: 0.5,
   roundness: 0.2,
   jawDrop: 0,
@@ -47,7 +47,7 @@ export class AudioLipSyncEngine {
       this.audioCtx = new AudioCtxClass();
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 512;
-      this.analyser.smoothingTimeConstant = 0.65;
+      this.analyser.smoothingTimeConstant = 0.55;
       this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
 
       this.gainNode = this.audioCtx.createGain();
@@ -90,7 +90,6 @@ export class AudioLipSyncEngine {
         if (channel < b.numberOfChannels) {
           channelData.set(b.getChannelData(channel), offset);
         } else {
-          // Fallback mono to stereo
           channelData.set(b.getChannelData(0), offset);
         }
         offset += b.length;
@@ -111,7 +110,6 @@ export class AudioLipSyncEngine {
     }
     this.stop();
 
-    // Decode each chunk individually to avoid corrupted MP3 frame headers
     const decodedBuffers: AudioBuffer[] = [];
     for (const chunk of chunkBuffers) {
       try {
@@ -168,11 +166,9 @@ export class AudioLipSyncEngine {
     const source = ctx.createBufferSource();
     source.buffer = decodedBuffer;
 
-    // Natural 1.0 playback rate (mild tweak only if explicitly requested)
     const safeRate = typeof pitch === 'number' && pitch >= 0.85 && pitch <= 1.15 ? pitch : 1.0;
     source.playbackRate.value = safeRate;
 
-    // Connect ONLY to gainNode (gainNode already routes cleanly to speakers, recorder stream, and analyser)
     if (this.gainNode) {
       source.connect(this.gainNode);
     }
@@ -190,19 +186,20 @@ export class AudioLipSyncEngine {
     return decodedBuffer.duration / safeRate;
   }
 
-  // Fallback procedural speaking for Web Speech API
+  // Procedural speaking for Web Speech API and interactive phoneme tests
   public startSyntheticSpeaking(text: string, durationSeconds = 5) {
     this.syntheticSpeaking = true;
     this.synthStartTime = performance.now();
 
-    // Generate pseudo phoneme timeline based on vowels & consonants in text
-    const words = text.split(/\s+/);
+    const words = text.trim().split(/\s+/).filter(Boolean);
     const timeline: Array<{ time: number; viseme: VisemeShape; duration: number }> = [];
     let curTime = 0;
-    const avgWordDuration = durationSeconds / Math.max(words.length, 1);
+    const totalWordPauses = Math.max(0, words.length - 1) * 0.06;
+    const speakBudget = Math.max(0.4, durationSeconds - totalWordPauses);
+    const avgWordDuration = speakBudget / Math.max(words.length, 1);
 
-    for (const word of words) {
-      const letters = word.toLowerCase().split('');
+    for (let wIdx = 0; wIdx < words.length; wIdx++) {
+      const letters = words[wIdx].toLowerCase().split('');
       const step = avgWordDuration / Math.max(letters.length, 1);
 
       for (const char of letters) {
@@ -213,11 +210,14 @@ export class AudioLipSyncEngine {
         else if (['m', 'b', 'p', 'м', 'б', 'п'].includes(char)) v = 'pressed_m';
         else if (['f', 'v', 'ф', 'в'].includes(char)) v = 'teeth_f';
         else if (['l', 'r', 't', 'd', 's', 'z', 'n', 'л', 'р', 'т', 'д', 'с', 'з', 'н'].includes(char)) v = 'tongue_l';
+        else v = 'open_a';
 
         timeline.push({ time: curTime, viseme: v, duration: step });
         curTime += step;
       }
-      curTime += 0.08; // pause between words
+      if (wIdx < words.length - 1) {
+        curTime += 0.06;
+      }
     }
 
     this.synthSyllables = timeline;
@@ -254,100 +254,93 @@ export class AudioLipSyncEngine {
       this.analyser.getByteFrequencyData(this.dataArray as any);
 
       const totalBins = this.dataArray.length;
-      // Frequency bands (sample rate usually 44.1k or 48k, each bin ~ 86Hz):
-      // Low (100 - 500 Hz): bins 1 - 6
-      // Mid (500 - 2000 Hz): bins 6 - 24
-      // High (2000 - 6000 Hz): bins 24 - 70
+      const speechBinEnd = Math.min(70, totalBins);
 
       let lowSum = 0;
       let midSum = 0;
       let highSum = 0;
-      let overallSum = 0;
+      let speechSum = 0;
 
       for (let i = 1; i < 6 && i < totalBins; i++) lowSum += this.dataArray[i];
       for (let i = 6; i < 24 && i < totalBins; i++) midSum += this.dataArray[i];
-      for (let i = 24; i < 70 && i < totalBins; i++) highSum += this.dataArray[i];
-      for (let i = 0; i < totalBins; i++) overallSum += this.dataArray[i];
+      for (let i = 24; i < speechBinEnd; i++) highSum += this.dataArray[i];
+      for (let i = 1; i < speechBinEnd; i++) speechSum += this.dataArray[i];
 
       const avgLow = (lowSum / 5) / 255;
       const avgMid = (midSum / 18) / 255;
-      const avgHigh = (highSum / 46) / 255;
-      const overallRms = (overallSum / totalBins) / 255;
+      const avgHigh = (highSum / Math.max(1, speechBinEnd - 24)) / 255;
+      const speechRms = (speechSum / Math.max(1, speechBinEnd - 1)) / 255;
 
-      const threshold = 0.035;
+      const sensLow = Math.min(1.0, avgLow * sensitivity * 1.45);
+      const sensMid = Math.min(1.0, avgMid * sensitivity * 1.55);
+      const sensHigh = Math.min(1.0, avgHigh * sensitivity * 1.75);
+      const sensEnergy = Math.min(1.0, speechRms * sensitivity * 2.4);
 
-      if (overallRms > threshold) {
-        const energy = Math.min(1.0, (overallRms - threshold) * 3.5 * sensitivity);
+      const threshold = 0.045;
 
-        // Dominant frequency characteristics scaled for calm broadcast news cadence
-        if (avgLow > avgMid * 1.3 && avgLow > avgHigh) {
-          // Low vowel resonance: Open 'A' or Round 'O'
-          if (avgLow > 0.4 && avgHigh < 0.25) {
+      if (sensEnergy > threshold) {
+        if (sensLow >= sensMid * 1.1 && sensLow >= sensHigh) {
+          if (sensLow > 0.35 && sensHigh < 0.25) {
             target = {
               viseme: 'round_o',
-              openness: Math.min(0.38, (avgLow * 0.45) * range),
-              width: 0.4,
-              roundness: 0.7,
-              jawDrop: Math.min(0.3, avgLow * 0.35 * range),
-              teethVisible: 0.1,
+              openness: Math.min(0.65, Math.max(0.22, sensLow * 0.72) * range),
+              width: 0.2,
+              roundness: 0.85,
+              jawDrop: Math.min(0.55, sensLow * 0.55 * range),
+              teethVisible: 0.15,
               tongueVisible: 0.1,
-              eyebrowLift: avgLow > 0.6 ? 0.2 : 0.05,
+              eyebrowLift: sensLow > 0.55 ? 0.25 : 0.08,
             };
           } else {
             target = {
               viseme: 'open_a',
-              openness: Math.min(0.42, (avgLow * 0.5) * range),
-              width: 0.5,
+              openness: Math.min(0.75, Math.max(0.24, sensLow * 0.82) * range),
+              width: 0.55,
               roundness: 0.2,
-              jawDrop: Math.min(0.35, avgLow * 0.4 * range),
-              teethVisible: 0.3,
+              jawDrop: Math.min(0.65, sensLow * 0.65 * range),
+              teethVisible: 0.45,
               tongueVisible: 0.15,
-              eyebrowLift: avgLow > 0.5 ? 0.25 : 0.08,
+              eyebrowLift: sensLow > 0.5 ? 0.25 : 0.08,
             };
           }
-        } else if (avgMid > avgLow && avgMid > avgHigh) {
-          // Mid formant: 'E', 'I', or tongue dentals
+        } else if (sensMid >= sensLow && sensMid >= sensHigh) {
           target = {
             viseme: 'wide_e',
-            openness: Math.min(0.32, avgMid * 0.4 * range),
-            width: Math.min(0.8, 0.5 + avgMid * 0.3),
-            roundness: 0.1,
-            jawDrop: Math.min(0.25, avgMid * 0.3 * range),
-            teethVisible: 0.4,
+            openness: Math.min(0.55, Math.max(0.2, sensMid * 0.65) * range),
+            width: Math.min(0.95, 0.65 + sensMid * 0.3),
+            roundness: 0.08,
+            jawDrop: Math.min(0.45, sensMid * 0.48 * range),
+            teethVisible: 0.6,
             tongueVisible: 0.1,
-            eyebrowLift: avgMid > 0.55 ? 0.2 : 0.05,
+            eyebrowLift: sensMid > 0.5 ? 0.2 : 0.05,
           };
-        } else if (avgHigh > 0.2) {
-          // Sibilants, dental fricatives: 'S', 'F', 'T'
+        } else if (sensHigh > 0.15) {
           target = {
             viseme: 'teeth_f',
-            openness: Math.min(0.18, 0.15 * range),
-            width: 0.6,
+            openness: Math.min(0.35, Math.max(0.14, sensHigh * 0.45) * range),
+            width: 0.65,
             roundness: 0.1,
-            jawDrop: 0.12 * range,
-            teethVisible: 0.5,
+            jawDrop: Math.min(0.25, sensHigh * 0.28 * range),
+            teethVisible: 0.7,
             tongueVisible: 0.05,
             eyebrowLift: 0.1,
           };
         } else {
-          // General speech syllable
           target = {
             viseme: 'open_a',
-            openness: Math.min(0.35, energy * 0.35 * range),
-            width: 0.5,
+            openness: Math.min(0.68, Math.max(0.2, sensEnergy * 0.72) * range),
+            width: 0.55,
             roundness: 0.2,
-            jawDrop: Math.min(0.25, energy * 0.3 * range),
-            teethVisible: 0.2,
-            tongueVisible: 0.08,
-            eyebrowLift: energy * 0.1,
+            jawDrop: Math.min(0.55, sensEnergy * 0.55 * range),
+            teethVisible: 0.35,
+            tongueVisible: 0.1,
+            eyebrowLift: sensEnergy * 0.12,
           };
         }
       } else {
-        // Below noise floor: mouth returns to resting position
         target = { ...REST_VISEME };
       }
     } else if (this.syntheticSpeaking) {
-      // Procedural fallback
       const elapsed = (performance.now() - this.synthStartTime) / 1000;
       const current = this.synthSyllables.find(
         (s) => elapsed >= s.time && elapsed <= s.time + s.duration
@@ -358,53 +351,53 @@ export class AudioLipSyncEngine {
         if (v === 'open_a') {
           target = {
             viseme: 'open_a',
-            openness: 0.35 * range,
-            width: 0.5,
-            roundness: 0.2,
-            jawDrop: 0.25 * range,
-            teethVisible: 0.3,
+            openness: 0.52 * range,
+            width: 0.55,
+            roundness: 0.18,
+            jawDrop: 0.42 * range,
+            teethVisible: 0.48,
             tongueVisible: 0.15,
             eyebrowLift: 0.15,
           };
         } else if (v === 'round_o') {
           target = {
             viseme: 'round_o',
-            openness: 0.28 * range,
-            width: 0.4,
-            roundness: 0.6,
-            jawDrop: 0.22 * range,
-            teethVisible: 0.1,
+            openness: 0.44 * range,
+            width: 0.18,
+            roundness: 0.85,
+            jawDrop: 0.35 * range,
+            teethVisible: 0.15,
             tongueVisible: 0.05,
             eyebrowLift: 0.1,
           };
         } else if (v === 'wide_e') {
           target = {
             viseme: 'wide_e',
-            openness: 0.24 * range,
-            width: 0.65,
-            roundness: 0.1,
-            jawDrop: 0.18 * range,
-            teethVisible: 0.4,
+            openness: 0.34 * range,
+            width: 0.92,
+            roundness: 0.05,
+            jawDrop: 0.24 * range,
+            teethVisible: 0.65,
             tongueVisible: 0.1,
             eyebrowLift: 0.08,
           };
         } else if (v === 'teeth_f') {
           target = {
             viseme: 'teeth_f',
-            openness: 0.14 * range,
-            width: 0.55,
+            openness: 0.2 * range,
+            width: 0.65,
             roundness: 0.1,
-            jawDrop: 0.1 * range,
-            teethVisible: 0.5,
+            jawDrop: 0.12 * range,
+            teethVisible: 0.75,
             tongueVisible: 0.05,
             eyebrowLift: 0.05,
           };
         } else if (v === 'pressed_m') {
           target = {
             viseme: 'pressed_m',
-            openness: 0.02,
-            width: 0.5,
-            roundness: 0.2,
+            openness: 0.03,
+            width: 0.52,
+            roundness: 0.15,
             jawDrop: 0.02,
             teethVisible: 0,
             tongueVisible: 0,
@@ -413,12 +406,12 @@ export class AudioLipSyncEngine {
         } else {
           target = {
             viseme: 'tongue_l',
-            openness: 0.20 * range,
-            width: 0.5,
+            openness: 0.32 * range,
+            width: 0.55,
             roundness: 0.1,
-            jawDrop: 0.15 * range,
-            teethVisible: 0.3,
-            tongueVisible: 0.2,
+            jawDrop: 0.26 * range,
+            teethVisible: 0.55,
+            tongueVisible: 0.25,
             eyebrowLift: 0.05,
           };
         }
@@ -427,8 +420,8 @@ export class AudioLipSyncEngine {
       }
     }
 
-    // Smooth linear interpolation (lerp) towards target for fluid realistic mouth motion
-    const lerpFactor = 0.28;
+    // Responsive linear interpolation for natural broadcast lip-sync motion
+    const lerpFactor = 0.38;
     this.smoothedViseme = {
       viseme: target.viseme,
       openness: this.lerp(this.smoothedViseme.openness, target.openness, lerpFactor),

@@ -98,7 +98,7 @@ export const BroadcastBrandingPanel: React.FC<BroadcastBrandingPanelProps> = ({
           <Palette className="w-3.5 h-3.5 text-slate-400" />
           <span>Colore Identità Canale & Fascia Notizie</span>
         </label>
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {BRAND_COLORS.map((col) => (
             <button
               key={col.hex}

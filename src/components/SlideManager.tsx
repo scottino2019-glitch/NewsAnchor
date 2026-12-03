@@ -125,7 +125,7 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
         </div>
 
         {/* Slide Rundown Grid/List */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {slides.map((slide, idx) => {
             const isSelected = idx === activeSlideIndex;
             const stats = calculateReadingTime(slide.script);
@@ -250,9 +250,9 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left 2 Cols: Lower Third & Script */}
-            <div className="lg:col-span-2 space-y-4">
+          <div className="grid grid-cols-1 gap-6">
+            {/* Lower Third & Script */}
+            <div className="space-y-4">
               {/* Category & Headline */}
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="sm:col-span-1">
@@ -358,7 +358,7 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
                 </div>
 
                 {/* Background Presets Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {BACKGROUND_PRESETS.map((bg) => {
                     const isSelected = activeSlide.backgroundTheme === bg.id;
                     return (
