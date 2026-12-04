@@ -224,13 +224,11 @@ export class AudioLipSyncEngine {
     if (myToken !== this.playbackToken) return 0;
 
     if (decodedBuffers.length === 0) {
-      if (onEnded) onEnded();
       return 0;
     }
 
     const mergedBuffer = this.concatenateAudioBuffers(decodedBuffers);
     if (!mergedBuffer) {
-      if (onEnded) onEnded();
       return 0;
     }
 
@@ -261,7 +259,6 @@ export class AudioLipSyncEngine {
       );
     } catch (e) {
       console.warn('Error decoding audio buffer:', e);
-      if (myToken === this.playbackToken && onEnded) onEnded();
       return 0;
     }
   }

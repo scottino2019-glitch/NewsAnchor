@@ -21,6 +21,7 @@ import { CreditsEditorPanel } from './components/CreditsEditorPanel';
 import { AiNewsModal } from './components/AiNewsModal';
 import { VideoExportModal } from './components/VideoExportModal';
 import { ttsService } from './utils/ttsService';
+import { STUDIO_CLOUD_VOICES } from './data/googleVoices';
 import { canvasBroadcastRenderer } from './utils/canvasBroadcastRenderer';
 import { videoRecorder, RecorderState } from './utils/videoRecorder';
 import { lipSyncEngine } from './utils/audioLipSync';
@@ -145,6 +146,9 @@ export default function App() {
   const selectedVoiceRef = useRef(selectedVoice);
   selectedVoiceRef.current = selectedVoice;
 
+  const selectedLanguageRef = useRef(selectedLanguage);
+  selectedLanguageRef.current = selectedLanguage;
+
   const voicePitchRef = useRef(voicePitch);
   voicePitchRef.current = voicePitch;
 
@@ -227,7 +231,7 @@ export default function App() {
     await ttsService.speakNews(
       current.script,
       selectedVoiceRef.current,
-      selectedLanguage.code,
+      selectedLanguageRef.current.code,
       () => {
         // When speech finishes, proceed to next slide only if this playback run is still active
         if (runId === playbackRunIdRef.current && isPlayingRef.current) {
@@ -259,7 +263,7 @@ export default function App() {
     await ttsService.speakNews(
       slide.script,
       selectedVoiceRef.current,
-      selectedLanguage.code,
+      selectedLanguageRef.current.code,
       () => {
         if (runId === playbackRunIdRef.current) {
           setIsPlaying(false);
@@ -299,19 +303,6 @@ export default function App() {
       () => showCreditsRef.current
     );
 
-    if (!wasShowingCredits) {
-      // Start slide speech first so real stereo PCM audio is already flowing into the stream at frame 0
-      const runId = ++playbackRunIdRef.current;
-      setIsPlaying(true);
-      isPlayingRef.current = true;
-      await playSlideSequence(activeSlideIndex, runId);
-      if (!isRecordingRef.current) {
-        canvasBroadcastRenderer.stop();
-        stopAllPlayback();
-        return;
-      }
-    }
-
     const canvas = canvasBroadcastRenderer.getCanvas();
     const success = await videoRecorder.startRecording(canvas, (state) => {
       isRecordingRef.current = state.isRecording;
@@ -322,6 +313,14 @@ export default function App() {
       isRecordingRef.current = false;
       canvasBroadcastRenderer.stop();
       stopAllPlayback();
+      return;
+    }
+
+    if (!wasShowingCredits && isRecordingRef.current) {
+      const runId = ++playbackRunIdRef.current;
+      setIsPlaying(true);
+      isPlayingRef.current = true;
+      await playSlideSequence(activeSlideIndex, runId);
     }
   };
 
@@ -428,11 +427,27 @@ export default function App() {
     setActiveSlideIndex(targetIdx);
   };
 
-  const handleApplyAiNews = (generatedData: any) => {
+  const handleApplyAiNews = (generatedData: any, generatedLang?: LanguageOption) => {
     // Stop any previous rundown speech/timers and exit closing credits so the anchor returns on stage
     stopAllPlayback();
     setShowCredits(false);
     showCreditsRef.current = false;
+
+    if (generatedLang && generatedLang.code !== selectedLanguageRef.current.code) {
+      setSelectedLanguage(generatedLang);
+      selectedLanguageRef.current = generatedLang;
+      const langPrefix = generatedLang.code.slice(0, 2).toLowerCase();
+      const targetGender = voiceGender === 'male' ? 'Maschile' : 'Femminile';
+      const matchingStudioVoice =
+        STUDIO_CLOUD_VOICES.find(
+          (v) => v.lang.toLowerCase().startsWith(langPrefix) && v.gender === targetGender
+        ) ||
+        STUDIO_CLOUD_VOICES.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+      if (matchingStudioVoice) {
+        setSelectedVoice(matchingStudioVoice.id);
+        selectedVoiceRef.current = matchingStudioVoice.id;
+      }
+    }
 
     if (generatedData.channelName) {
       setBroadcastSettings((prev) => ({

@@ -6,7 +6,7 @@ import { Sparkles, X, Wand2, Globe, Radio } from 'lucide-react';
 interface AiNewsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onGenerate: (data: any) => void;
+  onGenerate: (data: any, language?: LanguageOption) => void;
   currentLanguage: LanguageOption;
   anchorCharacter: AvatarCharacter;
 }
@@ -48,7 +48,7 @@ export const AiNewsModal: React.FC<AiNewsModalProps> = ({
       }
 
       const data = await response.json();
-      onGenerate(data);
+      onGenerate(data, selectedLang);
       onClose();
     } catch (err: any) {
       console.error('AI Generation error:', err);

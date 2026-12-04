@@ -15,9 +15,11 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '20mb' }));
 
-// Helper for language code normalization (e.g. "it-IT" -> "it", "en-US" -> "en")
+// Helper for language code normalization (e.g. "it-IT" -> "it", "Inglese (USA) (en-US)" -> "en")
 const getTtsLangCode = (rawLang: string = 'it-IT') => {
-  const l = (rawLang || '').toLowerCase().trim();
+  const raw = (rawLang || '').toLowerCase().trim();
+  const parenMatch = raw.match(/\(([a-z]{2}(?:-[a-z]{2,4})?)\)\s*$/);
+  const l = parenMatch ? parenMatch[1] : raw;
   if (l.startsWith('it')) return 'it';
   if (l.startsWith('en')) return 'en';
   if (l.startsWith('fr')) return 'fr';
@@ -86,7 +88,7 @@ app.post('/api/tts/generate', async (req, res) => {
 
     // Google Translate Neural TTS Engine
     const langCode = getTtsLangCode(language);
-    const rawSentences = cleanText.match(/[^.!?]+[.!?]*/g) || [cleanText];
+    const rawSentences = cleanText.split(/(?<=[.!?])\s+/).filter(Boolean);
     const chunks: string[] = [];
 
     for (const s of rawSentences) {
@@ -95,10 +97,10 @@ app.post('/api/tts/generate', async (req, res) => {
       if (trimmed.length <= 160) {
         chunks.push(trimmed);
       } else {
-        const words = trimmed.split(' ');
+        const words = trimmed.split(/\s+/);
         let current = '';
         for (const w of words) {
-          if ((current + ' ' + w).length <= 160) {
+          if ((current ? `${current} ${w}` : w).length <= 160) {
             current = current ? `${current} ${w}` : w;
           } else {
             if (current) chunks.push(current);
@@ -111,20 +113,30 @@ app.post('/api/tts/generate', async (req, res) => {
 
     const audioBuffers: Buffer[] = [];
     for (const chunk of chunks) {
-      try {
-        const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${langCode}&client=tw-ob`;
-        const response = await fetch(url, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          },
-        });
-        if (response.ok) {
-          const ab = await response.arrayBuffer();
-          audioBuffers.push(Buffer.from(ab));
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${langCode}&client=tw-ob`;
+      let fetchedBuf: Buffer | null = null;
+      for (let attempt = 0; attempt < 2 && !fetchedBuf; attempt++) {
+        try {
+          const response = await fetch(url, {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            },
+          });
+          if (response.ok) {
+            const ab = await response.arrayBuffer();
+            if (ab.byteLength > 0) {
+              fetchedBuf = Buffer.from(ab);
+            }
+          }
+        } catch (err) {
+          if (attempt === 1) {
+            console.warn('Chunk TTS fetch error:', err);
+          }
         }
-      } catch (err) {
-        console.warn('Chunk TTS fetch error:', err);
+      }
+      if (fetchedBuf) {
+        audioBuffers.push(fetchedBuf);
       }
     }
 

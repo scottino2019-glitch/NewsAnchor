@@ -1,7 +1,9 @@
 import { translate } from 'google-translate-api-x';
 
 const getTtsLangCode = (rawLang: string = 'it-IT') => {
-  const l = (rawLang || '').toLowerCase().trim();
+  const raw = (rawLang || '').toLowerCase().trim();
+  const parenMatch = raw.match(/\(([a-z]{2}(?:-[a-z]{2,4})?)\)\s*$/);
+  const l = parenMatch ? parenMatch[1] : raw;
   if (l.startsWith('it')) return 'it';
   if (l.startsWith('en')) return 'en';
   if (l.startsWith('fr')) return 'fr';

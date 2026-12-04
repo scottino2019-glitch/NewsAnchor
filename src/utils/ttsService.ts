@@ -82,7 +82,34 @@ export class TTSService {
     );
   }
 
-  // Implementation of natural browser / Android speech synthesis with watchdog timer
+  private splitSpeechChunks(text: string, maxLen: number = 160): string[] {
+    const rawSentences = text.match(/[^.!?]+(?:[.!?]+|$)/g) || [text];
+    const chunks: string[] = [];
+
+    for (const s of rawSentences) {
+      const trimmed = s.trim();
+      if (!trimmed || /^[\s.,!?;:…"'()«»\-–—]+$/.test(trimmed)) continue;
+      if (trimmed.length <= maxLen) {
+        chunks.push(trimmed);
+      } else {
+        const words = trimmed.split(/\s+/);
+        let current = '';
+        for (const w of words) {
+          if ((current ? `${current} ${w}` : w).length <= maxLen) {
+            current = current ? `${current} ${w}` : w;
+          } else {
+            if (current) chunks.push(current);
+            current = w;
+          }
+        }
+        if (current) chunks.push(current);
+      }
+    }
+
+    return chunks.length > 0 ? chunks : [text];
+  }
+
+  // Implementation of natural browser / Android speech synthesis with chunking & watchdog timer
   private speakWithBrowserSynth(
     text: string,
     matchedVoice: SpeechSynthesisVoice,
@@ -92,75 +119,152 @@ export class TTSService {
     onEnd?: () => void
   ): Promise<{ source: 'browser'; duration: number }> {
     return new Promise((resolve) => {
+      const wasActive =
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        (window.speechSynthesis.speaking || window.speechSynthesis.pending);
+
       this.stopSpeaking();
       const myToken = ++this.speechToken;
 
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.resume();
-      }
+      const safePitch = Math.min(2.0, Math.max(0.5, pitch));
+      const safeRate = Math.min(2.0, Math.max(0.5, rate));
+      const chunks = this.splitSpeechChunks(text, 160);
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.voice = matchedVoice;
-      utterance.lang = matchedVoice.lang || languageCode;
-
-      utterance.pitch = Math.min(2.0, Math.max(0.5, pitch));
-      utterance.rate = Math.min(2.0, Math.max(0.5, rate));
-
-      this.activeUtterance = utterance;
-
-      const words = text.split(/\s+/).length;
-      const estimatedDuration = Math.max(2.5, (words / (135 * utterance.rate)) * 60);
-
-      lipSyncEngine.startSyntheticSpeaking(text, estimatedDuration);
+      const words = text.split(/\s+/).filter(Boolean).length;
+      const estimatedDuration = Math.max(2.5, (words / (130 * safeRate)) * 60);
 
       let finished = false;
       let watchdogTimer: number | null = null;
+      let keepaliveTimer: number | null = null;
 
-      const finishSpeaking = () => {
-        if (finished) return;
-        finished = true;
+      const clearTimers = () => {
         if (watchdogTimer !== null) {
           window.clearTimeout(watchdogTimer);
           watchdogTimer = null;
         }
-        if (this.activeUtterance === utterance) {
-          this.activeUtterance = null;
+        if (keepaliveTimer !== null) {
+          window.clearInterval(keepaliveTimer);
+          keepaliveTimer = null;
         }
+      };
+
+      const finishSpeaking = (shouldNotify: boolean = true) => {
+        if (finished) return;
+        finished = true;
+        clearTimers();
+        this.activeUtterance = null;
         lipSyncEngine.stopSyntheticSpeaking();
-        if (myToken === this.speechToken && onEnd) {
+        if (shouldNotify && myToken === this.speechToken && onEnd) {
           onEnd();
         }
       };
 
-      utterance.onend = finishSpeaking;
-      utterance.onerror = finishSpeaking;
+      const speakChunk = (chunkIdx: number) => {
+        if (finished || myToken !== this.speechToken) {
+          finishSpeaking(false);
+          return;
+        }
 
-      const maxWatchdogMs = Math.max(15000, estimatedDuration * 3 * 1000);
-      const startedAt = performance.now();
+        if (chunkIdx >= chunks.length) {
+          finishSpeaking(true);
+          return;
+        }
 
-      const scheduleWatchdog = (delayMs: number) => {
-        watchdogTimer = window.setTimeout(() => {
-          if (finished) return;
-          const elapsed = performance.now() - startedAt;
-          const stillSpeaking =
-            typeof window !== 'undefined' &&
-            'speechSynthesis' in window &&
-            window.speechSynthesis.speaking;
-          if (stillSpeaking && elapsed < maxWatchdogMs) {
-            scheduleWatchdog(1000);
+        const chunkText = chunks[chunkIdx];
+        const utterance = new SpeechSynthesisUtterance(chunkText);
+        utterance.voice = matchedVoice;
+        utterance.lang = matchedVoice.lang || languageCode;
+        utterance.pitch = safePitch;
+        utterance.rate = safeRate;
+
+        this.activeUtterance = utterance;
+
+        const chunkWords = chunkText.split(/\s+/).filter(Boolean).length;
+        const chunkEstimatedSec = Math.max(2.5, (chunkWords / (125 * safeRate)) * 60);
+        const chunkStartedAt = performance.now();
+        const maxChunkWaitMs = Math.max(15000, chunkEstimatedSec * 3.5 * 1000);
+
+        const scheduleChunkWatchdog = (delayMs: number) => {
+          if (watchdogTimer !== null) {
+            window.clearTimeout(watchdogTimer);
+          }
+          watchdogTimer = window.setTimeout(() => {
+            if (finished || myToken !== this.speechToken || this.activeUtterance !== utterance) {
+              return;
+            }
+            const elapsed = performance.now() - chunkStartedAt;
+            const stillBusy =
+              typeof window !== 'undefined' &&
+              'speechSynthesis' in window &&
+              (window.speechSynthesis.speaking || window.speechSynthesis.pending);
+
+            if (stillBusy && elapsed < maxChunkWaitMs) {
+              scheduleChunkWatchdog(1000);
+              return;
+            }
+            speakChunk(chunkIdx + 1);
+          }, delayMs);
+        };
+
+        utterance.onend = () => {
+          if (watchdogTimer !== null) {
+            window.clearTimeout(watchdogTimer);
+            watchdogTimer = null;
+          }
+          if (myToken !== this.speechToken) {
+            finishSpeaking(false);
             return;
           }
-          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-            window.speechSynthesis.cancel();
+          speakChunk(chunkIdx + 1);
+        };
+
+        utterance.onerror = (event) => {
+          if (watchdogTimer !== null) {
+            window.clearTimeout(watchdogTimer);
+            watchdogTimer = null;
           }
-          finishSpeaking();
-        }, delayMs);
+          if (myToken !== this.speechToken) {
+            finishSpeaking(false);
+            return;
+          }
+          const errType = (event as SpeechSynthesisErrorEvent)?.error;
+          if (errType === 'canceled' || errType === 'interrupted') {
+            finishSpeaking(false);
+            return;
+          }
+          speakChunk(chunkIdx + 1);
+        };
+
+        scheduleChunkWatchdog(Math.max(6000, (chunkEstimatedSec + 3.5) * 1000));
+        window.speechSynthesis.speak(utterance);
       };
 
-      scheduleWatchdog(Math.max(4000, (estimatedDuration + 2.5) * 1000));
+      const startSpeaking = () => {
+        if (finished || myToken !== this.speechToken) {
+          finishSpeaking(false);
+          return;
+        }
+        lipSyncEngine.startSyntheticSpeaking(text, estimatedDuration);
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.resume();
+          keepaliveTimer = window.setInterval(() => {
+            if (finished || myToken !== this.speechToken) return;
+            if (window.speechSynthesis.paused) {
+              window.speechSynthesis.resume();
+            }
+          }, 5000);
+        }
+        speakChunk(0);
+      };
 
-      window.speechSynthesis.speak(utterance);
+      // Give Chromium a brief tick after cancel() so it does not cancel the newly queued utterance
+      if (wasActive) {
+        window.setTimeout(startSpeaking, 60);
+      } else {
+        startSpeaking();
+      }
+
       resolve({ source: 'browser', duration: estimatedDuration });
     });
   }
@@ -185,7 +289,7 @@ export class TTSService {
       typeof rate === 'number' && !isNaN(rate) ? Math.min(1.25, Math.max(0.8, rate)) : 1.0;
 
     try {
-      const langNorm = languageCode.slice(0, 2).toLowerCase();
+      const langNorm = languageCode.toLowerCase();
       const cacheKey = `${langNorm}_${text}`;
       let cached = this.audioCache.get(cacheKey);
       let chunksData: string[] | undefined = cached?.chunks;
