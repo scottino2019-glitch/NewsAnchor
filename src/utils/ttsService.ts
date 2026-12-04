@@ -136,11 +136,29 @@ export class TTSService {
       utterance.onend = finishSpeaking;
       utterance.onerror = finishSpeaking;
 
-      watchdogTimer = window.setTimeout(() => {
-        if (!finished) {
+      const maxWatchdogMs = Math.max(15000, estimatedDuration * 3 * 1000);
+      const startedAt = performance.now();
+
+      const scheduleWatchdog = (delayMs: number) => {
+        watchdogTimer = window.setTimeout(() => {
+          if (finished) return;
+          const elapsed = performance.now() - startedAt;
+          const stillSpeaking =
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window &&
+            window.speechSynthesis.speaking;
+          if (stillSpeaking && elapsed < maxWatchdogMs) {
+            scheduleWatchdog(1000);
+            return;
+          }
+          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
           finishSpeaking();
-        }
-      }, Math.max(3500, (estimatedDuration + 2.5) * 1000));
+        }, delayMs);
+      };
+
+      scheduleWatchdog(Math.max(4000, (estimatedDuration + 2.5) * 1000));
 
       window.speechSynthesis.speak(utterance);
       resolve({ source: 'browser', duration: estimatedDuration });

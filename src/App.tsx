@@ -137,6 +137,9 @@ export default function App() {
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
+  const playbackRunIdRef = useRef<number>(0);
+  const slideAdvanceTimerRef = useRef<number | null>(null);
+
   const isRecordingRef = useRef(false);
 
   const selectedVoiceRef = useRef(selectedVoice);
@@ -148,7 +151,25 @@ export default function App() {
   const voiceRateRef = useRef(voiceRate);
   voiceRateRef.current = voiceRate;
 
+  const clearPendingSlideAdvance = () => {
+    if (slideAdvanceTimerRef.current !== null) {
+      window.clearTimeout(slideAdvanceTimerRef.current);
+      slideAdvanceTimerRef.current = null;
+    }
+  };
+
+  const stopAllPlayback = () => {
+    playbackRunIdRef.current++;
+    clearPendingSlideAdvance();
+    ttsService.stopSpeaking();
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+  };
+
   const handleToggleCredits = (show: boolean) => {
+    if (show) {
+      stopAllPlayback();
+    }
     setShowCredits(show);
     showCreditsRef.current = show;
     if (show) {
@@ -164,28 +185,36 @@ export default function App() {
   // Handle Play / Stop Broadcast
   const handleTogglePlay = async () => {
     if (isPlaying) {
-      ttsService.stopSpeaking();
-      setIsPlaying(false);
-      isPlayingRef.current = false;
+      stopAllPlayback();
       return;
     }
 
+    clearPendingSlideAdvance();
+    const runId = ++playbackRunIdRef.current;
     setShowCredits(false);
     showCreditsRef.current = false;
     setIsPlaying(true);
     isPlayingRef.current = true;
-    playSlideSequence(activeSlideIndex);
+    playSlideSequence(activeSlideIndex, runId);
   };
 
   // Play slide and sequence to next
-  const playSlideSequence = async (index: number) => {
+  const playSlideSequence = async (index: number, runId: number = playbackRunIdRef.current) => {
+    if (runId !== playbackRunIdRef.current || !isPlayingRef.current) {
+      return;
+    }
+
     if (index >= slidesRef.current.length) {
-      // Finished all slides -> trigger closing credits if enabled
+      // Finished all slides -> ensure audio stops cleanly before showing closing credits
+      clearPendingSlideAdvance();
+      ttsService.stopSpeaking();
       setIsPlaying(false);
       isPlayingRef.current = false;
       if (creditsRef.current.enabled !== false) {
         setShowCredits(true);
         showCreditsRef.current = true;
+        setCreditsRestartSignal((n) => n + 1);
+        canvasBroadcastRenderer.restartCredits();
       }
       return;
     }
@@ -200,11 +229,13 @@ export default function App() {
       selectedVoiceRef.current,
       selectedLanguage.code,
       () => {
-        // When speech finishes, proceed to next slide if still in play mode
-        if (isPlayingRef.current) {
-          setTimeout(() => {
-            if (isPlayingRef.current) {
-              playSlideSequence(index + 1);
+        // When speech finishes, proceed to next slide only if this playback run is still active
+        if (runId === playbackRunIdRef.current && isPlayingRef.current) {
+          clearPendingSlideAdvance();
+          slideAdvanceTimerRef.current = window.setTimeout(() => {
+            slideAdvanceTimerRef.current = null;
+            if (runId === playbackRunIdRef.current && isPlayingRef.current) {
+              playSlideSequence(index + 1, runId);
             }
           }, 800);
         }
@@ -219,7 +250,10 @@ export default function App() {
 
   // Preview individual slide
   const handlePreviewSlideSpeech = async (slide: NewsSlide) => {
-    ttsService.stopSpeaking();
+    stopAllPlayback();
+    const runId = playbackRunIdRef.current;
+    setShowCredits(false);
+    showCreditsRef.current = false;
     setIsPlaying(true);
     isPlayingRef.current = true;
     await ttsService.speakNews(
@@ -227,8 +261,10 @@ export default function App() {
       selectedVoiceRef.current,
       selectedLanguage.code,
       () => {
-        setIsPlaying(false);
-        isPlayingRef.current = false;
+        if (runId === playbackRunIdRef.current) {
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+        }
       },
       {
         pitch: voicePitchRef.current,
@@ -242,8 +278,8 @@ export default function App() {
   const handleStartRecord = async () => {
     setIsExportModalOpen(true);
 
-    // Stop previous audio to start cleanly with the recording
-    ttsService.stopSpeaking();
+    // Stop previous audio & sequence to start cleanly with the recording
+    stopAllPlayback();
     isRecordingRef.current = true;
 
     // Explicitly resume Web Audio context on user gesture
@@ -265,14 +301,13 @@ export default function App() {
 
     if (!wasShowingCredits) {
       // Start slide speech first so real stereo PCM audio is already flowing into the stream at frame 0
+      const runId = ++playbackRunIdRef.current;
       setIsPlaying(true);
       isPlayingRef.current = true;
-      await playSlideSequence(activeSlideIndex);
+      await playSlideSequence(activeSlideIndex, runId);
       if (!isRecordingRef.current) {
         canvasBroadcastRenderer.stop();
-        ttsService.stopSpeaking();
-        setIsPlaying(false);
-        isPlayingRef.current = false;
+        stopAllPlayback();
         return;
       }
     }
@@ -286,9 +321,7 @@ export default function App() {
     if (!success) {
       isRecordingRef.current = false;
       canvasBroadcastRenderer.stop();
-      ttsService.stopSpeaking();
-      setIsPlaying(false);
-      isPlayingRef.current = false;
+      stopAllPlayback();
     }
   };
 
@@ -296,9 +329,7 @@ export default function App() {
     isRecordingRef.current = false;
     videoRecorder.stopRecording();
     canvasBroadcastRenderer.stop();
-    ttsService.stopSpeaking();
-    setIsPlaying(false);
-    isPlayingRef.current = false;
+    stopAllPlayback();
   };
 
   // Translation across all slides with Google Translate
@@ -355,8 +386,15 @@ export default function App() {
       pipPosition: 'top_right',
       backgroundTheme: 'newsroom_classic',
     };
-    setSlides([...slides, newSlide]);
-    setActiveSlideIndex(slides.length);
+    const nextSlides = [...slides, newSlide];
+    const nextIdx = slides.length;
+    slidesRef.current = nextSlides;
+    activeIndexRef.current = nextIdx;
+    activeSlideRef.current = newSlide;
+    setSlides(nextSlides);
+    setActiveSlideIndex(nextIdx);
+    setShowCredits(false);
+    showCreditsRef.current = false;
   };
 
   const handleDuplicateSlide = (index: number) => {
@@ -391,6 +429,11 @@ export default function App() {
   };
 
   const handleApplyAiNews = (generatedData: any) => {
+    // Stop any previous rundown speech/timers and exit closing credits so the anchor returns on stage
+    stopAllPlayback();
+    setShowCredits(false);
+    showCreditsRef.current = false;
+
     if (generatedData.channelName) {
       setBroadcastSettings((prev) => ({
         ...prev,
@@ -418,6 +461,9 @@ export default function App() {
           backgroundTheme: s.backgroundTheme || 'newsroom_classic',
         })
       );
+      slidesRef.current = formattedSlides;
+      activeIndexRef.current = 0;
+      activeSlideRef.current = formattedSlides[0];
       setSlides(formattedSlides);
       setActiveSlideIndex(0);
     }
@@ -505,11 +551,15 @@ export default function App() {
               onPlayToggle={handleTogglePlay}
               onNextSlide={() => {
                 if (activeSlideIndex < slides.length - 1) {
+                  setShowCredits(false);
+                  showCreditsRef.current = false;
                   setActiveSlideIndex(activeSlideIndex + 1);
                 }
               }}
               onPrevSlide={() => {
                 if (activeSlideIndex > 0) {
+                  setShowCredits(false);
+                  showCreditsRef.current = false;
                   setActiveSlideIndex(activeSlideIndex - 1);
                 }
               }}
@@ -584,6 +634,7 @@ export default function App() {
                   onSelectSlide={(idx) => {
                     setActiveSlideIndex(idx);
                     setShowCredits(false);
+                    showCreditsRef.current = false;
                   }}
                   onUpdateSlide={(idx, updated) => {
                     const next = [...slides];
