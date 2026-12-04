@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SUPPORTED_LANGUAGES } from '../data/languages';
 import { LanguageOption, AvatarCharacter } from '../types/news';
 import { Sparkles, X, Wand2, Globe, Radio } from 'lucide-react';
@@ -23,6 +23,12 @@ export const AiNewsModal: React.FC<AiNewsModalProps> = ({
   const [tone, setTone] = useState('breaking');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedLang(currentLanguage);
+    }
+  }, [isOpen, currentLanguage]);
 
   if (!isOpen) return null;
 

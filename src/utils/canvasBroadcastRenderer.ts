@@ -574,11 +574,11 @@ export class CanvasBroadcastRenderer {
           geom.mouthCenterY + geom.mouthH * 0.15,
           Math.max(2, geom.mouthHalfW)
         );
-        cavityGrad.addColorStop(0, 'rgba(50, 11, 18, 0.90)');
-        cavityGrad.addColorStop(0.65, 'rgba(27, 4, 8, 0.92)');
-        cavityGrad.addColorStop(1, 'rgba(14, 2, 4, 0.88)');
+        cavityGrad.addColorStop(0, 'rgba(58, 8, 16, 0.96)');
+        cavityGrad.addColorStop(0.65, 'rgba(28, 3, 7, 0.96)');
+        cavityGrad.addColorStop(1, 'rgba(10, 1, 3, 0.94)');
         ctx.shadowColor = 'rgba(28, 6, 10, 0.45)';
-        ctx.shadowBlur = Math.max(0.8, (targetH / 1200) * 1.4);
+        ctx.shadowBlur = Math.max(0.6, (targetH / 1200) * 1.0);
         ctx.fillStyle = cavityGrad;
         buildMouthPath();
         ctx.fill();
@@ -591,9 +591,9 @@ export class CanvasBroadcastRenderer {
           ctx.clip();
           ctx.globalAlpha = geom.opacity * geom.teethOpacity;
           const teethGrad = ctx.createLinearGradient(0, geom.teethTopY, 0, geom.teethBotY);
-          teethGrad.addColorStop(0, '#a69d99');
-          teethGrad.addColorStop(0.4, '#eae7e2');
-          teethGrad.addColorStop(1, '#d6d1cc');
+          teethGrad.addColorStop(0, '#bdb6b2');
+          teethGrad.addColorStop(0.35, '#f5f3ef');
+          teethGrad.addColorStop(1, '#e2ded9');
           ctx.fillStyle = teethGrad;
           const toothBend = (targetH / 1200) * 1.0;
           ctx.beginPath();
@@ -608,14 +608,14 @@ export class CanvasBroadcastRenderer {
 
         // Subtle soft lip shadow contours blending into portrait lips
         ctx.lineCap = 'round';
-        ctx.strokeStyle = 'rgba(102, 39, 48, 0.54)';
+        ctx.strokeStyle = 'rgba(110, 34, 44, 0.68)';
         ctx.lineWidth = geom.upperStrokeW;
         ctx.beginPath();
         ctx.moveTo(geom.leftCornerX, geom.cornerY);
         ctx.quadraticCurveTo(geom.mouthCenterX, geom.upperLipPeakY - geom.upperStrokeW * 0.35, geom.rightCornerX, geom.cornerY);
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(128, 56, 65, 0.48)';
+        ctx.strokeStyle = 'rgba(138, 52, 64, 0.62)';
         ctx.lineWidth = geom.lowerStrokeW;
         ctx.beginPath();
         ctx.moveTo(geom.leftCornerX, geom.cornerY);

@@ -41,36 +41,52 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Text is required for TTS' });
     }
 
-    const cleanText = text.replace(/[\n\r]+/g, ' ').trim();
+    const cleanText = text
+      .replace(/[\n\r]+/g, ' ')
+      .replace(/[’‘]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/[–—]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim();
     const langCode = getTtsLangCode(language);
     const rawSentences = cleanText.split(/(?<=[.!?])\s+/).filter(Boolean);
-    const chunks: string[] = [];
-
-    for (const s of rawSentences) {
-      const trimmed = s.trim();
-      if (!trimmed || /^[\s.,!?;:…"'()«»\-–—]+$/.test(trimmed)) continue;
-      if (trimmed.length <= 160) {
-        chunks.push(trimmed);
-      } else {
-        const words = trimmed.split(/\s+/);
-        let current = '';
-        for (const w of words) {
-          if ((current ? `${current} ${w}` : w).length <= 160) {
-            current = current ? `${current} ${w}` : w;
+    const splitByLength = (input: string, maxLen: number): string[] => {
+      const out: string[] = [];
+      const words = input.split(/\s+/).filter(Boolean);
+      let current = '';
+      for (const w of words) {
+        if ((current ? `${current} ${w}` : w).length <= maxLen) {
+          current = current ? `${current} ${w}` : w;
+        } else {
+          if (current) out.push(current);
+          if (w.length > maxLen) {
+            for (let i = 0; i < w.length; i += maxLen) {
+              out.push(w.slice(i, i + maxLen));
+            }
+            current = '';
           } else {
-            if (current) chunks.push(current);
             current = w;
           }
         }
-        if (current) chunks.push(current);
+      }
+      if (current) out.push(current);
+      return out;
+    };
+
+    const chunks: string[] = [];
+    for (const s of rawSentences) {
+      const trimmed = s.trim();
+      if (!trimmed || /^[\s.,!?;:…"'()«»\-–—]+$/.test(trimmed)) continue;
+      if (trimmed.length <= 140) {
+        chunks.push(trimmed);
+      } else {
+        chunks.push(...splitByLength(trimmed, 140));
       }
     }
 
-    const audioBuffers: Buffer[] = [];
-    for (const chunk of chunks) {
-      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${langCode}&client=tw-ob`;
-      let fetchedBuf: Buffer | null = null;
-      for (let attempt = 0; attempt < 2 && !fetchedBuf; attempt++) {
+    const fetchTtsChunk = async (chunkText: string): Promise<Buffer | null> => {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunkText)}&tl=${langCode}&client=tw-ob`;
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const response = await fetch(url, {
             headers: {
@@ -78,10 +94,11 @@ export default async function handler(req: any, res: any) {
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             },
           });
-          if (response.ok) {
+          const ct = (response.headers.get('content-type') || '').toLowerCase();
+          if (response.ok && (ct.includes('audio') || ct.includes('mpeg') || ct.includes('octet-stream'))) {
             const ab = await response.arrayBuffer();
-            if (ab.byteLength > 0) {
-              fetchedBuf = Buffer.from(ab);
+            if (ab.byteLength > 256) {
+              return Buffer.from(ab);
             }
           }
         } catch (err) {
@@ -90,12 +107,38 @@ export default async function handler(req: any, res: any) {
           }
         }
       }
-      if (fetchedBuf) {
-        audioBuffers.push(fetchedBuf);
+      return null;
+    };
+
+    const audioBuffers: Buffer[] = [];
+    let allSucceeded = chunks.length > 0;
+    for (const chunk of chunks) {
+      const buf = await fetchTtsChunk(chunk);
+      if (buf) {
+        audioBuffers.push(buf);
+      } else if (chunk.length > 70) {
+        const subChunks = splitByLength(chunk, 70);
+        let subAllOk = subChunks.length > 0;
+        for (const sub of subChunks) {
+          const subBuf = await fetchTtsChunk(sub);
+          if (subBuf) {
+            audioBuffers.push(subBuf);
+          } else {
+            subAllOk = false;
+            break;
+          }
+        }
+        if (!subAllOk) {
+          allSucceeded = false;
+          break;
+        }
+      } else {
+        allSucceeded = false;
+        break;
       }
     }
 
-    if (audioBuffers.length > 0) {
+    if (allSucceeded && audioBuffers.length > 0) {
       const combined = Buffer.concat(audioBuffers);
       return res.status(200).json({
         audioData: combined.toString('base64'),

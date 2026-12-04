@@ -158,23 +158,23 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
           >
             <defs>
               <radialGradient id={gradInteriorId} cx="50%" cy="35%" r="65%">
-                <stop offset="0%" stopColor="#320b12" />
-                <stop offset="65%" stopColor="#1b0408" />
-                <stop offset="100%" stopColor="#0e0204" />
+                <stop offset="0%" stopColor="#3a0810" />
+                <stop offset="65%" stopColor="#1c0307" />
+                <stop offset="100%" stopColor="#0a0103" />
               </radialGradient>
               <linearGradient id={gradTeethId} x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#a69d99" />
-                <stop offset="40%" stopColor="#eae7e2" />
-                <stop offset="100%" stopColor="#d6d1cc" />
+                <stop offset="0%" stopColor="#bdb6b2" />
+                <stop offset="35%" stopColor="#f5f3ef" />
+                <stop offset="100%" stopColor="#e2ded9" />
               </linearGradient>
               <clipPath id={clipMouthId}>
                 <path ref={mouthClipPathRef} />
               </clipPath>
               <filter id={blurCavityId} x="-25%" y="-25%" width="150%" height="150%">
-                <feGaussianBlur stdDeviation="0.7" />
+                <feGaussianBlur stdDeviation="0.45" />
               </filter>
               <filter id={blurLipId} x="-25%" y="-25%" width="150%" height="150%">
-                <feGaussianBlur stdDeviation="0.45" />
+                <feGaussianBlur stdDeviation="0.35" />
               </filter>
             </defs>
 
@@ -185,7 +185,7 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
                 ref={mouthCavityRef}
                 fill={`url(#${gradInteriorId})`}
                 filter={`url(#${blurCavityId})`}
-                opacity="0.90"
+                opacity="0.96"
               />
 
               {/* 2. Natural Upper Teeth clipped strictly inside mouth cavity */}
@@ -200,16 +200,16 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
               {/* 3. Subtle Soft Lip Shadow Contours blending into real lips */}
               <path
                 ref={upperLipRef}
-                stroke="rgba(102, 39, 48, 0.54)"
-                strokeWidth="1.8"
+                stroke="rgba(110, 34, 44, 0.68)"
+                strokeWidth="2.0"
                 strokeLinecap="round"
                 fill="none"
                 filter={`url(#${blurLipId})`}
               />
               <path
                 ref={lowerLipRef}
-                stroke="rgba(128, 56, 65, 0.48)"
-                strokeWidth="2.1"
+                stroke="rgba(138, 52, 64, 0.62)"
+                strokeWidth="2.3"
                 strokeLinecap="round"
                 fill="none"
                 filter={`url(#${blurLipId})`}

@@ -33,6 +33,13 @@ export class TTSService {
       return { source: 'browser', duration: 0 };
     }
 
+    // Unlock Web Audio synchronously while still inside the user click gesture
+    try {
+      lipSyncEngine.initAudioContext();
+    } catch {
+      // ignore if AudioContext cannot be created in restricted contexts
+    }
+
     const studioPreset = STUDIO_CLOUD_VOICES.find(
       (gv) =>
         gv.id.toLowerCase() === voiceName.toLowerCase() ||
@@ -112,7 +119,7 @@ export class TTSService {
   // Implementation of natural browser / Android speech synthesis with chunking & watchdog timer
   private speakWithBrowserSynth(
     text: string,
-    matchedVoice: SpeechSynthesisVoice,
+    matchedVoice: SpeechSynthesisVoice | null,
     languageCode: string,
     pitch: number,
     rate: number,
@@ -129,10 +136,11 @@ export class TTSService {
 
       const safePitch = Math.min(2.0, Math.max(0.5, pitch));
       const safeRate = Math.min(2.0, Math.max(0.5, rate));
-      const chunks = this.splitSpeechChunks(text, 160);
+      // Keep browser utterances <= 95 chars so Chrome remote TTS voices never hit the 15s cutoff
+      const chunks = this.splitSpeechChunks(text, 95);
 
       const words = text.split(/\s+/).filter(Boolean).length;
-      const estimatedDuration = Math.max(2.5, (words / (130 * safeRate)) * 60);
+      const estimatedDuration = Math.max(2.5, (words / (120 * safeRate)) * 60);
 
       let finished = false;
       let watchdogTimer: number | null = null;
@@ -173,17 +181,21 @@ export class TTSService {
 
         const chunkText = chunks[chunkIdx];
         const utterance = new SpeechSynthesisUtterance(chunkText);
-        utterance.voice = matchedVoice;
-        utterance.lang = matchedVoice.lang || languageCode;
+        if (matchedVoice) {
+          utterance.voice = matchedVoice;
+          utterance.lang = matchedVoice.lang || languageCode;
+        } else {
+          utterance.lang = languageCode;
+        }
         utterance.pitch = safePitch;
         utterance.rate = safeRate;
 
         this.activeUtterance = utterance;
 
         const chunkWords = chunkText.split(/\s+/).filter(Boolean).length;
-        const chunkEstimatedSec = Math.max(2.5, (chunkWords / (125 * safeRate)) * 60);
+        const chunkEstimatedSec = Math.max(2.5, (chunkWords / (115 * safeRate)) * 60);
         const chunkStartedAt = performance.now();
-        const maxChunkWaitMs = Math.max(15000, chunkEstimatedSec * 3.5 * 1000);
+        const maxChunkWaitMs = Math.max(22000, chunkEstimatedSec * 4.5 * 1000);
 
         const scheduleChunkWatchdog = (delayMs: number) => {
           if (watchdogTimer !== null) {
@@ -216,7 +228,7 @@ export class TTSService {
             finishSpeaking(false);
             return;
           }
-          speakChunk(chunkIdx + 1);
+          window.setTimeout(() => speakChunk(chunkIdx + 1), 35);
         };
 
         utterance.onerror = (event) => {
@@ -233,10 +245,10 @@ export class TTSService {
             finishSpeaking(false);
             return;
           }
-          speakChunk(chunkIdx + 1);
+          window.setTimeout(() => speakChunk(chunkIdx + 1), 35);
         };
 
-        scheduleChunkWatchdog(Math.max(6000, (chunkEstimatedSec + 3.5) * 1000));
+        scheduleChunkWatchdog(Math.max(10000, (chunkEstimatedSec * 2.2 + 5) * 1000));
         window.speechSynthesis.speak(utterance);
       };
 
@@ -245,22 +257,26 @@ export class TTSService {
           finishSpeaking(false);
           return;
         }
-        lipSyncEngine.startSyntheticSpeaking(text, estimatedDuration);
+        // Keep synthetic lip-sync running slightly beyond estimated duration until finishSpeaking() stops it
+        lipSyncEngine.startSyntheticSpeaking(text, estimatedDuration * 1.45);
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           window.speechSynthesis.resume();
           keepaliveTimer = window.setInterval(() => {
             if (finished || myToken !== this.speechToken) return;
             if (window.speechSynthesis.paused) {
               window.speechSynthesis.resume();
+            } else if (window.speechSynthesis.speaking) {
+              window.speechSynthesis.pause();
+              window.speechSynthesis.resume();
             }
-          }, 5000);
+          }, 9000);
         }
         speakChunk(0);
       };
 
       // Give Chromium a brief tick after cancel() so it does not cancel the newly queued utterance
       if (wasActive) {
-        window.setTimeout(startSpeaking, 60);
+        window.setTimeout(startSpeaking, 80);
       } else {
         startSpeaking();
       }
@@ -377,15 +393,13 @@ export class TTSService {
       return { source: 'google_tts', duration: 0 };
     }
 
-    // Final fallback to any available browser voice for language if server fails
+    // Final fallback to browser speech synthesis (works even if getVoices() hasn't populated yet)
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const voices = window.speechSynthesis.getVoices();
       const prefix = languageCode.slice(0, 2).toLowerCase();
       const fallbackVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) || voices[0];
-      if (fallbackVoice) {
-        return this.speakWithBrowserSynth(text, fallbackVoice, languageCode, 1.0, effectiveRate, onEnd);
-      }
+        voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) || voices[0] || null;
+      return this.speakWithBrowserSynth(text, fallbackVoice, languageCode, 1.0, effectiveRate, onEnd);
     }
 
     if (onEnd) onEnd();
@@ -397,9 +411,14 @@ export class TTSService {
     voiceName: string,
     languageCode: string = 'it-IT',
     sampleText?: string,
-    options?: { pitch?: number; rate?: number }
+    options?: { pitch?: number; rate?: number; onEnd?: () => void }
   ) {
     this.stopSpeaking();
+    try {
+      lipSyncEngine.initAudioContext();
+    } catch {
+      // ignore
+    }
 
     const studioPreset = STUDIO_CLOUD_VOICES.find(
       (sv) =>
@@ -426,7 +445,7 @@ export class TTSService {
     const effectivePitch = options?.pitch ?? 1.0;
     const effectiveRate = options?.rate ?? studioPreset?.rateDefault ?? 1.0;
 
-    await this.speakNews(defaultText, voiceName, languageCode, undefined, {
+    await this.speakNews(defaultText, voiceName, languageCode, options?.onEnd, {
       pitch: effectivePitch,
       rate: effectiveRate,
     });

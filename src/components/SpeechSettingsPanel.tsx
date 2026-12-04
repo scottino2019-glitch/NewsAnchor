@@ -169,7 +169,6 @@ export const SpeechSettingsPanel: React.FC<SpeechSettingsPanelProps> = ({
     };
   }, [allVoices, selectedVoice, selectedLanguage]);
 
-  // Prova audio voce
   const handlePlayPreview = async (v: CategorizedVoice) => {
     if (previewingVoice === v.id) {
       ttsService.stopSpeaking();
@@ -181,8 +180,10 @@ export const SpeechSettingsPanel: React.FC<SpeechSettingsPanelProps> = ({
     await ttsService.previewVoice(v.id, v.lang, undefined, {
       pitch: voicePitch,
       rate: voiceRate,
+      onEnd: () => {
+        setPreviewingVoice((curr) => (curr === v.id ? null : curr));
+      },
     });
-    setPreviewingVoice(null);
   };
 
   const handleSelectVoice = (v: CategorizedVoice) => {

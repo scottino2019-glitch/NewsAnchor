@@ -51,7 +51,7 @@ export default function App() {
     position: 'desk_center',
     scale: 1.0,
     lipSyncSensitivity: 1.0,
-    mouthMovementRange: 0.9,
+    mouthMovementRange: 1.0,
     blinkRate: 18,
     headMovement: true,
   });
@@ -194,6 +194,11 @@ export default function App() {
     }
 
     clearPendingSlideAdvance();
+    try {
+      lipSyncEngine.initAudioContext();
+    } catch {
+      // ignore
+    }
     const runId = ++playbackRunIdRef.current;
     setShowCredits(false);
     showCreditsRef.current = false;
@@ -255,6 +260,11 @@ export default function App() {
   // Preview individual slide
   const handlePreviewSlideSpeech = async (slide: NewsSlide) => {
     stopAllPlayback();
+    try {
+      lipSyncEngine.initAudioContext();
+    } catch {
+      // ignore
+    }
     const runId = playbackRunIdRef.current;
     setShowCredits(false);
     showCreditsRef.current = false;

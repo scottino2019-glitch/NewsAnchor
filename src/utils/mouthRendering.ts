@@ -51,25 +51,25 @@ export function computeMouthGeometry(
 ): MouthGeometry {
   const isPressedM = viseme.viseme === 'pressed_m' && isPlaying;
   const opacity = isPressedM
-    ? 0.62
-    : Math.max(0, Math.min(0.88, (viseme.openness - 0.04) * 4.8));
+    ? 0.72
+    : Math.max(0, Math.min(0.96, (viseme.openness - 0.03) * 5.8));
 
-  // Scale all proportions strictly from the calibrated mouth width (no artificial minimum floor)
+  // Scale all proportions strictly from the calibrated mouth width
   const baseMouthHalfW = mc.w * frameW * 0.5;
-  const jawDrop = (viseme.jawDrop || 0) * baseMouthHalfW * 0.11;
+  const jawDrop = (viseme.jawDrop || 0) * baseMouthHalfW * 0.22;
 
   const mouthCenterX = mc.x * frameW;
   const mouthCenterY = mc.y * frameH + jawDrop;
 
-  // Keep corner-to-corner width tightly aligned to natural lip corners (0.82x to 1.02x)
-  const widthMultiplier = 0.82 + viseme.width * 0.2;
+  // Keep corner-to-corner width aligned to natural lip corners (0.82x to 1.04x)
+  const widthMultiplier = 0.82 + viseme.width * 0.22;
   const mouthHalfW = baseMouthHalfW * widthMultiplier;
 
-  // Anatomical speaking vertical aperture proportional to mouth width
-  const maxMouthH = baseMouthHalfW * 1.15;
+  // Expressive speaking vertical aperture clearly visible at preview and 720p/1080p scale
+  const maxMouthH = baseMouthHalfW * 1.38;
   const mouthH = isPressedM
-    ? Math.max(1.2, baseMouthHalfW * 0.08)
-    : Math.min(maxMouthH, viseme.openness * baseMouthHalfW * 0.85);
+    ? Math.max(1.5, baseMouthHalfW * 0.1)
+    : Math.min(maxMouthH, viseme.openness * baseMouthHalfW * 1.18);
 
   const leftCornerX = mouthCenterX - mouthHalfW;
   const rightCornerX = mouthCenterX + mouthHalfW;
@@ -77,15 +77,15 @@ export function computeMouthGeometry(
   const upperLipPeakY = mouthCenterY - mouthH * 0.28;
   const lowerLipBottomY = mouthCenterY + mouthH * 0.72;
 
-  const upperStrokeW = Math.max(0.7, baseMouthHalfW * 0.075);
-  const lowerStrokeW = Math.max(0.8, baseMouthHalfW * 0.088);
+  const upperStrokeW = Math.max(0.8, baseMouthHalfW * 0.09);
+  const lowerStrokeW = Math.max(0.9, baseMouthHalfW * 0.105);
 
   const teethVisible = viseme.teethVisible ?? 0;
-  const showTeeth = !isPressedM && teethVisible > 0.16 && mouthH > baseMouthHalfW * 0.16;
-  const teethW = mouthHalfW * (0.64 + Math.min(0.22, teethVisible * 0.22));
-  const teethTopY = upperLipPeakY + mouthH * 0.05;
-  const teethBotY = upperLipPeakY + Math.min(mouthH * 0.54, baseMouthHalfW * 0.58);
-  const teethOpacity = Math.min(0.95, teethVisible * 0.98);
+  const showTeeth = !isPressedM && teethVisible > 0.12 && mouthH > baseMouthHalfW * 0.14;
+  const teethW = mouthHalfW * (0.68 + Math.min(0.2, teethVisible * 0.2));
+  const teethTopY = upperLipPeakY + mouthH * 0.04;
+  const teethBotY = upperLipPeakY + Math.min(mouthH * 0.56, baseMouthHalfW * 0.64);
+  const teethOpacity = Math.min(0.96, teethVisible * 0.98);
 
   return {
     opacity,
