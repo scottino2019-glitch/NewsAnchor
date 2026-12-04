@@ -49,12 +49,18 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
     mouthCoordsByCharacter
   );
 
-  useEffect(() => {
-    const mc = activeMouthCoords;
+  const activeMouthCoordsRef = useRef(activeMouthCoords);
+  activeMouthCoordsRef.current = activeMouthCoords;
+  const sensitivityRef = useRef(sensitivity);
+  sensitivityRef.current = sensitivity;
+  const mouthRangeRef = useRef(mouthRange);
+  mouthRangeRef.current = mouthRange;
 
+  useEffect(() => {
     const loop = () => {
+      const mc = activeMouthCoordsRef.current;
       // 1. Update lip sync from audio engine
-      const viseme = lipSyncEngine.update(sensitivity, mouthRange);
+      const viseme = lipSyncEngine.update(sensitivityRef.current, mouthRangeRef.current);
 
       // 2. Synchronized anatomical mouth geometry in 896x1200 SVG coordinate space
       const geom = computeMouthGeometry(mc, viseme, lipSyncEngine.getIsPlaying(), 896, 1200);
@@ -112,7 +118,7 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [profile, activeMouthCoords.x, activeMouthCoords.y, activeMouthCoords.w, sensitivity, mouthRange]);
+  }, []);
 
   // Horizontal position alignment
   let posClass = 'justify-center items-end';

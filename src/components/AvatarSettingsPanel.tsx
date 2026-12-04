@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AvatarSettings, AvatarPosition, CustomMouthCoords } from '../types/news';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { AvatarSettings, AvatarPosition, CustomMouthCoords, VisemeShape } from '../types/news';
 import { AVATAR_PROFILES } from '../data/stockAssets';
 import {
   UserCheck,
@@ -20,7 +20,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { lipSyncEngine } from '../utils/audioLipSync';
-import { resolveActiveMouthCoords } from '../utils/mouthRendering';
+import { computeMouthGeometry, resolveActiveMouthCoords } from '../utils/mouthRendering';
 
 interface AvatarSettingsPanelProps {
   settings: AvatarSettings;
@@ -101,7 +101,7 @@ async function detectCustomMouthCoords(
         coords: {
           x: Number(clamp((avgX - cropX) / cropW, 0.1, 0.9).toFixed(3)),
           y: Number(clamp((avgY - cropY) / cropH, 0.1, 0.9).toFixed(3)),
-          w: Number(clamp(estW, 0.025, 0.18).toFixed(3)),
+          w: Number(clamp(estW, 0.025, 0.3).toFixed(3)),
         },
         autoDetected: true,
       };
@@ -117,7 +117,7 @@ async function detectCustomMouthCoords(
         coords: {
           x: Number(clamp((mouthX - cropX) / cropW, 0.1, 0.9).toFixed(3)),
           y: Number(clamp((mouthY - cropY) / cropH, 0.1, 0.9).toFixed(3)),
-          w: Number(clamp(estW, 0.025, 0.18).toFixed(3)),
+          w: Number(clamp(estW, 0.025, 0.3).toFixed(3)),
         },
         autoDetected: true,
       };
@@ -133,14 +133,22 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
   settings,
   onChange,
 }) => {
+  const uid = useId().replace(/:/g, '');
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const calibrationBoxRef = useRef<HTMLDivElement>(null);
   const visemeTestTimerRef = useRef<number | null>(null);
+  const calMouthGroupRef = useRef<SVGGElement>(null);
+  const calMouthClipPathRef = useRef<SVGPathElement>(null);
+  const calMouthCavityRef = useRef<SVGPathElement>(null);
+  const calTeethRef = useRef<SVGPathElement>(null);
+  const calUpperLipRef = useRef<SVGPathElement>(null);
+  const calLowerLipRef = useRef<SVGPathElement>(null);
+
   const [isDraggingMouth, setIsDraggingMouth] = useState(false);
   const [calibrationHint, setCalibrationHint] = useState<'none' | 'auto' | 'manual'>('none');
-  const [activeTestViseme, setActiveTestViseme] = useState<string | null>(null);
+  const [activeTestViseme, setActiveTestViseme] = useState<Exclude<VisemeShape, 'rest'> | null>(null);
   const [showDefaultCalibration, setShowDefaultCalibration] = useState(false);
-  const [isZoomed, setIsZoomed] = useState(true);
+  const [zoomLevel, setZoomLevel] = useState<number>(2.5);
 
   const activeProfile =
     AVATAR_PROFILES.find((p) => p.id === settings.character) || AVATAR_PROFILES[0];
@@ -155,6 +163,9 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
     settings.mouthCoordsByCharacter
   );
 
+  const currentMouthRef = useRef(currentMouth);
+  currentMouthRef.current = currentMouth;
+
   const [zoomAnchor, setZoomAnchor] = useState<{ x: number; y: number }>({
     x: currentMouth.x,
     y: currentMouth.y,
@@ -166,22 +177,105 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.character, settings.customAvatarUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (visemeTestTimerRef.current !== null) {
+        window.clearTimeout(visemeTestTimerRef.current);
+      }
+    };
+  }, []);
+
   const showCalibrationPanel =
     (settings.character === 'custom' && Boolean(settings.customAvatarUrl)) ||
     showDefaultCalibration;
 
-  const zoom = isZoomed ? 2.5 : 1;
+  // Live mouth + teeth preview inside the Calibration Box synchronized with AudioLipSyncEngine
+  useEffect(() => {
+    if (!showCalibrationPanel) return;
+    let frameId = 0;
+
+    const renderCalMouth = () => {
+      const viseme = lipSyncEngine.getSmoothedViseme();
+      const geom = computeMouthGeometry(
+        currentMouthRef.current,
+        viseme,
+        lipSyncEngine.getIsPlaying(),
+        896,
+        1200
+      );
+
+      if (calMouthGroupRef.current) {
+        if (geom.opacity <= 0.04) {
+          calMouthGroupRef.current.style.opacity = '0';
+        } else {
+          calMouthGroupRef.current.style.opacity = String(geom.opacity);
+          const mouthCavityPath = `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.upperLipPeakY} ${geom.rightCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.lowerLipBottomY} ${geom.leftCornerX} ${geom.cornerY} Z`;
+
+          if (calMouthClipPathRef.current) {
+            calMouthClipPathRef.current.setAttribute('d', mouthCavityPath);
+          }
+          if (calMouthCavityRef.current) {
+            calMouthCavityRef.current.setAttribute('d', mouthCavityPath);
+          }
+
+          if (calTeethRef.current) {
+            if (geom.showTeeth) {
+              const teethPath = `M ${geom.mouthCenterX - geom.teethW} ${geom.teethTopY} Q ${geom.mouthCenterX} ${geom.teethTopY - 1.0} ${geom.mouthCenterX + geom.teethW} ${geom.teethTopY} L ${geom.mouthCenterX + geom.teethW * 0.88} ${geom.teethBotY} Q ${geom.mouthCenterX} ${geom.teethBotY + 1.0} ${geom.mouthCenterX - geom.teethW * 0.88} ${geom.teethBotY} Z`;
+              calTeethRef.current.setAttribute('d', teethPath);
+              calTeethRef.current.style.opacity = String(geom.teethOpacity);
+            } else {
+              calTeethRef.current.style.opacity = '0';
+            }
+          }
+
+          if (calUpperLipRef.current) {
+            calUpperLipRef.current.setAttribute(
+              'd',
+              `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.upperLipPeakY - geom.upperStrokeW * 0.35} ${geom.rightCornerX} ${geom.cornerY}`
+            );
+            calUpperLipRef.current.setAttribute('stroke-width', String(geom.upperStrokeW));
+          }
+
+          if (calLowerLipRef.current) {
+            calLowerLipRef.current.setAttribute(
+              'd',
+              `M ${geom.leftCornerX} ${geom.cornerY} Q ${geom.mouthCenterX} ${geom.lowerLipBottomY + geom.lowerStrokeW * 0.45} ${geom.rightCornerX} ${geom.cornerY}`
+            );
+            calLowerLipRef.current.setAttribute('stroke-width', String(geom.lowerStrokeW));
+          }
+        }
+      }
+
+      frameId = requestAnimationFrame(renderCalMouth);
+    };
+
+    frameId = requestAnimationFrame(renderCalMouth);
+    return () => cancelAnimationFrame(frameId);
+  }, [showCalibrationPanel]);
+
+  const zoom = clamp(zoomLevel, 1, 5);
   const viewW = 1 / zoom;
   const viewH = 1 / zoom;
   const viewLeft = clamp(zoomAnchor.x - viewW / 2, 0, 1 - viewW);
   const viewTop = clamp(zoomAnchor.y - viewH / 2, 0, 1 - viewH);
 
-  const updateActiveMouthCoords = (next: CustomMouthCoords) => {
+  const applyZoom = (nextZoom: number) => {
+    const clamped = Number(clamp(nextZoom, 1, 5).toFixed(2));
+    if (clamped > 1 && zoom <= 1) {
+      setZoomAnchor({ x: currentMouth.x, y: currentMouth.y });
+    }
+    setZoomLevel(clamped);
+  };
+
+  const updateActiveMouthCoords = (next: CustomMouthCoords, syncZoomAnchor = false) => {
     const rounded: CustomMouthCoords = {
       x: Number(clamp(next.x, 0.1, 0.9).toFixed(3)),
       y: Number(clamp(next.y, 0.1, 0.9).toFixed(3)),
-      w: Number(clamp(next.w, 0.02, 0.18).toFixed(3)),
+      w: Number(clamp(next.w, 0.02, 0.3).toFixed(3)),
     };
+    if (syncZoomAnchor && zoom > 1) {
+      setZoomAnchor({ x: rounded.x, y: rounded.y });
+    }
     onChange({
       ...(settings.character === 'custom' ? { customMouthCoords: rounded } : {}),
       mouthCoordsByCharacter: {
@@ -208,11 +302,14 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
   };
 
   const nudgeMouth = (dx: number, dy: number, dw = 0) => {
-    updateActiveMouthCoords({
-      x: currentMouth.x + dx,
-      y: currentMouth.y + dy,
-      w: currentMouth.w + dw,
-    });
+    updateActiveMouthCoords(
+      {
+        x: currentMouth.x + dx,
+        y: currentMouth.y + dy,
+        w: currentMouth.w + dw,
+      },
+      dx !== 0 || dy !== 0
+    );
   };
 
   const handleAvatarFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -224,7 +321,7 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
         const { coords, autoDetected } = await detectCustomMouthCoords(dataUrl);
         setCalibrationHint(autoDetected ? 'auto' : 'manual');
         setZoomAnchor({ x: coords.x, y: coords.y });
-        setIsZoomed(true);
+        setZoomLevel(2.5);
         onChange({
           character: 'custom',
           customAvatarUrl: dataUrl,
@@ -259,8 +356,8 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
   };
 
   const triggerVisemeTest = (
-    v: 'open_a' | 'round_o' | 'wide_e' | 'pressed_m' | 'tongue_l',
-    durationMs = 1500
+    v: Exclude<VisemeShape, 'rest'>,
+    durationMs = 2000
   ) => {
     if (visemeTestTimerRef.current !== null) {
       window.clearTimeout(visemeTestTimerRef.current);
@@ -269,15 +366,17 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
     setActiveTestViseme(v);
     const sample =
       v === 'open_a'
-        ? 'aaaa aaaa'
+        ? 'aaaa'
         : v === 'round_o'
-        ? 'oooo oooo'
+        ? 'oooo'
         : v === 'wide_e'
-        ? 'eeee eeee'
+        ? 'eeee'
         : v === 'pressed_m'
-        ? 'mmmm mmmm'
-        : 'llll llll';
-    lipSyncEngine.startSyntheticSpeaking(sample, durationMs / 1000);
+        ? 'mmmm'
+        : v === 'teeth_f'
+        ? 'ffff'
+        : 'llll';
+    lipSyncEngine.startSyntheticSpeaking(sample, durationMs / 1000, v);
     visemeTestTimerRef.current = window.setTimeout(() => {
       lipSyncEngine.stopSyntheticSpeaking();
       setActiveTestViseme(null);
@@ -285,11 +384,15 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
     }, durationMs);
   };
 
-  const guideStroke = isZoomed ? 1.8 : 3.0;
+  const guideStroke = clamp(3.2 / Math.sqrt(zoom), 1.1, 3.2);
+  const centerDotR = clamp(3.2 / Math.sqrt(zoom), 1.2, 3.2);
   const rx = currentMouth.w * 896 * 0.5;
   const ry = Math.max(4, currentMouth.w * 896 * 0.16);
   const cx = currentMouth.x * 896;
   const cy = currentMouth.y * 1200;
+  const calGradInteriorId = `calMouthInterior-${uid}`;
+  const calGradTeethId = `calMouthTeeth-${uid}`;
+  const calClipMouthId = `calMouthClip-${uid}`;
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-6">
@@ -441,42 +544,57 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                   Calibrazione Bocca — {activeProfile.name}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {settings.character === 'custom' && calibrationHint === 'auto' && (
-                  <span className="text-[11px] font-mono text-amber-300">
-                    Rilevamento auto applicato
+                  <span className="text-[11px] font-mono text-amber-300 mr-1">
+                    Rilevamento auto
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isZoomed) {
-                      setZoomAnchor({ x: currentMouth.x, y: currentMouth.y });
-                    }
-                    setIsZoomed((z) => !z);
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-amber-300 cursor-pointer"
-                >
-                  {isZoomed ? (
-                    <>
-                      <ZoomOut className="w-3.5 h-3.5" />
-                      <span>Vista Intera</span>
-                    </>
-                  ) : (
-                    <>
-                      <ZoomIn className="w-3.5 h-3.5" />
-                      <span>Zoom Viso 2.5x</span>
-                    </>
-                  )}
-                </button>
-                {isZoomed && (
+                <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => applyZoom(zoom - 0.5)}
+                    disabled={zoom <= 1}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 cursor-pointer"
+                    title="Riduci zoom"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-1.5 text-[11px] font-mono font-bold text-amber-300 min-w-[3rem] text-center">
+                    {zoom.toFixed(1)}x
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => applyZoom(zoom + 0.5)}
+                    disabled={zoom >= 5}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 cursor-pointer"
+                    title="Aumenta ingrandimento"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {[1, 2.5, 4].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => applyZoom(preset)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                      Math.abs(zoom - preset) < 0.05
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {preset === 1 ? '1x' : `${preset}x`}
+                  </button>
+                ))}
+                {zoom > 1 && (
                   <button
                     type="button"
                     onClick={() => setZoomAnchor({ x: currentMouth.x, y: currentMouth.y })}
                     className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
                     title="Ricentra lo zoom sulla bocca"
                   >
-                    Centra Zoom
+                    Centra
                   </button>
                 )}
               </div>
@@ -499,7 +617,7 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                   }}
                   onPointerUp={() => setIsDraggingMouth(false)}
                   onPointerCancel={() => setIsDraggingMouth(false)}
-                  className="relative w-52 aspect-[896/1200] rounded-xl overflow-hidden border-2 border-amber-500/70 bg-slate-900 cursor-crosshair select-none touch-none shadow-lg"
+                  className="relative w-60 aspect-[896/1200] rounded-xl overflow-hidden border-2 border-amber-500/70 bg-slate-900 cursor-crosshair select-none touch-none shadow-lg"
                   title="Clicca o trascina esattamente al centro delle labbra"
                 >
                   <div
@@ -521,6 +639,52 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                       className="absolute inset-0 w-full h-full pointer-events-none"
                       viewBox="0 0 896 1200"
                     >
+                      <defs>
+                        <radialGradient id={calGradInteriorId} cx="50%" cy="35%" r="65%">
+                          <stop offset="0%" stopColor="#320b12" />
+                          <stop offset="65%" stopColor="#1b0408" />
+                          <stop offset="100%" stopColor="#0e0204" />
+                        </radialGradient>
+                        <linearGradient id={calGradTeethId} x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="#a69d99" />
+                          <stop offset="40%" stopColor="#eae7e2" />
+                          <stop offset="100%" stopColor="#d6d1cc" />
+                        </linearGradient>
+                        <clipPath id={calClipMouthId}>
+                          <path ref={calMouthClipPathRef} />
+                        </clipPath>
+                      </defs>
+
+                      {/* Live Mouth Cavity & Teeth Preview inside Calibration Box */}
+                      <g ref={calMouthGroupRef} style={{ opacity: 0 }}>
+                        <path
+                          ref={calMouthCavityRef}
+                          fill={`url(#${calGradInteriorId})`}
+                          opacity="0.90"
+                        />
+                        <g clipPath={`url(#${calClipMouthId})`}>
+                          <path
+                            ref={calTeethRef}
+                            fill={`url(#${calGradTeethId})`}
+                            style={{ opacity: 0 }}
+                          />
+                        </g>
+                        <path
+                          ref={calUpperLipRef}
+                          stroke="rgba(102, 39, 48, 0.54)"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          fill="none"
+                        />
+                        <path
+                          ref={calLowerLipRef}
+                          stroke="rgba(128, 56, 65, 0.48)"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          fill="none"
+                        />
+                      </g>
+
                       {/* Thin non-obstructing crosshair guidelines */}
                       <line
                         x1={cx}
@@ -567,9 +731,25 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                         stroke="#38bdf8"
                         strokeWidth={guideStroke}
                       />
-                      <circle cx={cx} cy={cy} r={isZoomed ? 1.8 : 3.2} fill="#fbbf24" />
+                      <circle cx={cx} cy={cy} r={centerDotR} fill="#fbbf24" />
                     </svg>
                   </div>
+                </div>
+                <div className="w-60 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                    <span>INGRANDIMENTO ZOOM</span>
+                    <span className="text-amber-300 font-bold">{zoom.toFixed(1)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Ingrandimento zoom calibrazione"
+                    min="1.0"
+                    max="5.0"
+                    step="0.25"
+                    value={zoom}
+                    onChange={(e) => applyZoom(parseFloat(e.target.value))}
+                    className="w-full accent-amber-500 bg-slate-900 rounded-lg cursor-pointer h-1.5"
+                  />
                 </div>
                 <span className="text-[10px] font-mono text-slate-400">
                   X: {(currentMouth.x * 100).toFixed(1)}% • Y: {(currentMouth.y * 100).toFixed(1)}% • L: {(currentMouth.w * 100).toFixed(1)}%
@@ -657,10 +837,13 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                     step="0.002"
                     value={currentMouth.x}
                     onChange={(e) =>
-                      updateActiveMouthCoords({
-                        ...currentMouth,
-                        x: parseFloat(e.target.value),
-                      })
+                      updateActiveMouthCoords(
+                        {
+                          ...currentMouth,
+                          x: parseFloat(e.target.value),
+                        },
+                        true
+                      )
                     }
                     className="w-full accent-amber-500 bg-slate-900 rounded-lg cursor-pointer h-2"
                   />
@@ -682,10 +865,13 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                     step="0.002"
                     value={currentMouth.y}
                     onChange={(e) =>
-                      updateActiveMouthCoords({
-                        ...currentMouth,
-                        y: parseFloat(e.target.value),
-                      })
+                      updateActiveMouthCoords(
+                        {
+                          ...currentMouth,
+                          y: parseFloat(e.target.value),
+                        },
+                        true
+                      )
                     }
                     className="w-full accent-amber-500 bg-slate-900 rounded-lg cursor-pointer h-2"
                   />
@@ -703,7 +889,7 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
                   <input
                     type="range"
                     min="0.02"
-                    max="0.18"
+                    max="0.30"
                     step="0.002"
                     value={currentMouth.w}
                     onChange={(e) =>
@@ -779,7 +965,7 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
           <input
             type="range"
             min="0.7"
-            max="1.4"
+            max="2.0"
             step="0.05"
             value={settings.scale}
             onChange={(e) => onChange({ scale: parseFloat(e.target.value) })}
@@ -827,19 +1013,23 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
           <input
             type="range"
             min="0.3"
-            max="1.5"
+            max="2.0"
             step="0.05"
             value={settings.mouthMovementRange}
             onChange={(e) => {
               onChange({ mouthMovementRange: parseFloat(e.target.value) });
               if (visemeTestTimerRef.current !== null || !lipSyncEngine.getIsPlaying()) {
-                triggerVisemeTest('open_a', 900);
+                const previewViseme =
+                  activeTestViseme && activeTestViseme !== 'pressed_m'
+                    ? activeTestViseme
+                    : 'open_a';
+                triggerVisemeTest(previewViseme, 2400);
               }
             }}
             className="w-full accent-red-500 bg-slate-950 rounded-lg cursor-pointer h-2"
           />
           <p className="text-[11px] text-slate-500 mt-1">
-            Controlla l'escursione massima dei visemi (apertura mascella e arrotondamento labbra).
+            Controlla l'escursione massima dei visemi (apertura mascella, denti e arrotondamento labbra).
           </p>
         </div>
       </div>

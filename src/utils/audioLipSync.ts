@@ -323,9 +323,14 @@ export class AudioLipSyncEngine {
   }
 
   // Procedural speaking for Web Speech API and interactive phoneme tests
-  public startSyntheticSpeaking(text: string, durationSeconds = 5) {
+  public startSyntheticSpeaking(text: string, durationSeconds = 5, steadyViseme?: VisemeShape) {
     this.syntheticSpeaking = true;
     this.synthStartTime = performance.now();
+
+    if (steadyViseme) {
+      this.synthSyllables = [{ time: 0, viseme: steadyViseme, duration: Math.max(0.5, durationSeconds) }];
+      return;
+    }
 
     const words = text.trim().split(/\s+/).filter(Boolean);
     const timeline: Array<{ time: number; viseme: VisemeShape; duration: number }> = [];
@@ -374,6 +379,10 @@ export class AudioLipSyncEngine {
     return this.isPlaying || this.syntheticSpeaking;
   }
 
+  public getSmoothedViseme(): DetailedViseme {
+    return this.smoothedViseme;
+  }
+
   // Call on every animation frame to get the instantaneous lip-sync targets
   public update(sensitivity = 1.0, range = 1.0): DetailedViseme {
     let target: DetailedViseme = { ...REST_VISEME };
@@ -407,26 +416,27 @@ export class AudioLipSyncEngine {
       const threshold = 0.045;
 
       if (sensEnergy > threshold) {
+        const teethBoost = Math.min(1.4, 0.5 + 0.45 * range);
         if (sensLow >= sensMid * 1.1 && sensLow >= sensHigh) {
           if (sensLow > 0.35 && sensHigh < 0.25) {
             target = {
               viseme: 'round_o',
-              openness: Math.min(0.65, Math.max(0.22, sensLow * 0.72) * range),
+              openness: Math.min(1.0, Math.max(0.22, sensLow * 0.72) * range),
               width: 0.2,
               roundness: 0.85,
-              jawDrop: Math.min(0.55, sensLow * 0.55 * range),
-              teethVisible: 0.15,
+              jawDrop: Math.min(1.0, sensLow * 0.55 * range),
+              teethVisible: Math.min(1.0, 0.18 * teethBoost),
               tongueVisible: 0.1,
               eyebrowLift: sensLow > 0.55 ? 0.25 : 0.08,
             };
           } else {
             target = {
               viseme: 'open_a',
-              openness: Math.min(0.75, Math.max(0.24, sensLow * 0.82) * range),
-              width: 0.55,
+              openness: Math.min(1.0, Math.max(0.24, sensLow * 0.82) * range),
+              width: Math.min(1.0, 0.55 * (0.85 + 0.15 * range)),
               roundness: 0.2,
-              jawDrop: Math.min(0.65, sensLow * 0.65 * range),
-              teethVisible: 0.45,
+              jawDrop: Math.min(1.0, sensLow * 0.65 * range),
+              teethVisible: Math.min(1.0, 0.48 * teethBoost),
               tongueVisible: 0.15,
               eyebrowLift: sensLow > 0.5 ? 0.25 : 0.08,
             };
@@ -434,33 +444,33 @@ export class AudioLipSyncEngine {
         } else if (sensMid >= sensLow && sensMid >= sensHigh) {
           target = {
             viseme: 'wide_e',
-            openness: Math.min(0.55, Math.max(0.2, sensMid * 0.65) * range),
-            width: Math.min(0.95, 0.65 + sensMid * 0.3),
+            openness: Math.min(1.0, Math.max(0.2, sensMid * 0.65) * range),
+            width: Math.min(1.0, (0.65 + sensMid * 0.3) * (0.85 + 0.15 * range)),
             roundness: 0.08,
-            jawDrop: Math.min(0.45, sensMid * 0.48 * range),
-            teethVisible: 0.6,
+            jawDrop: Math.min(1.0, sensMid * 0.48 * range),
+            teethVisible: Math.min(1.0, 0.62 * teethBoost),
             tongueVisible: 0.1,
             eyebrowLift: sensMid > 0.5 ? 0.2 : 0.05,
           };
         } else if (sensHigh > 0.15) {
           target = {
             viseme: 'teeth_f',
-            openness: Math.min(0.35, Math.max(0.14, sensHigh * 0.45) * range),
+            openness: Math.min(0.85, Math.max(0.14, sensHigh * 0.45) * range),
             width: 0.65,
             roundness: 0.1,
-            jawDrop: Math.min(0.25, sensHigh * 0.28 * range),
-            teethVisible: 0.7,
+            jawDrop: Math.min(0.75, sensHigh * 0.28 * range),
+            teethVisible: Math.min(1.0, 0.72 * teethBoost),
             tongueVisible: 0.05,
             eyebrowLift: 0.1,
           };
         } else {
           target = {
             viseme: 'open_a',
-            openness: Math.min(0.68, Math.max(0.2, sensEnergy * 0.72) * range),
-            width: 0.55,
+            openness: Math.min(1.0, Math.max(0.2, sensEnergy * 0.72) * range),
+            width: Math.min(1.0, 0.55 * (0.85 + 0.15 * range)),
             roundness: 0.2,
-            jawDrop: Math.min(0.55, sensEnergy * 0.55 * range),
-            teethVisible: 0.35,
+            jawDrop: Math.min(1.0, sensEnergy * 0.55 * range),
+            teethVisible: Math.min(1.0, 0.40 * teethBoost),
             tongueVisible: 0.1,
             eyebrowLift: sensEnergy * 0.12,
           };
@@ -476,47 +486,48 @@ export class AudioLipSyncEngine {
 
       if (current && current.viseme !== 'rest') {
         const v = current.viseme;
+        const teethBoost = Math.min(1.4, 0.5 + 0.45 * range);
         if (v === 'open_a') {
           target = {
             viseme: 'open_a',
-            openness: 0.52 * range,
-            width: 0.55,
+            openness: Math.min(1.0, 0.54 * range),
+            width: Math.min(1.0, 0.55 * (0.85 + 0.15 * range)),
             roundness: 0.18,
-            jawDrop: 0.42 * range,
-            teethVisible: 0.48,
+            jawDrop: Math.min(1.0, 0.44 * range),
+            teethVisible: Math.min(1.0, 0.52 * teethBoost),
             tongueVisible: 0.15,
             eyebrowLift: 0.15,
           };
         } else if (v === 'round_o') {
           target = {
             viseme: 'round_o',
-            openness: 0.44 * range,
+            openness: Math.min(1.0, 0.46 * range),
             width: 0.18,
             roundness: 0.85,
-            jawDrop: 0.35 * range,
-            teethVisible: 0.15,
+            jawDrop: Math.min(1.0, 0.36 * range),
+            teethVisible: Math.min(1.0, 0.18 * teethBoost),
             tongueVisible: 0.05,
             eyebrowLift: 0.1,
           };
         } else if (v === 'wide_e') {
           target = {
             viseme: 'wide_e',
-            openness: 0.34 * range,
-            width: 0.92,
+            openness: Math.min(1.0, 0.36 * range),
+            width: Math.min(1.0, 0.92 * (0.85 + 0.15 * range)),
             roundness: 0.05,
-            jawDrop: 0.24 * range,
-            teethVisible: 0.65,
+            jawDrop: Math.min(1.0, 0.25 * range),
+            teethVisible: Math.min(1.0, 0.68 * teethBoost),
             tongueVisible: 0.1,
             eyebrowLift: 0.08,
           };
         } else if (v === 'teeth_f') {
           target = {
             viseme: 'teeth_f',
-            openness: 0.2 * range,
+            openness: Math.min(0.85, 0.22 * range),
             width: 0.65,
             roundness: 0.1,
-            jawDrop: 0.12 * range,
-            teethVisible: 0.75,
+            jawDrop: Math.min(0.75, 0.14 * range),
+            teethVisible: Math.min(1.0, 0.78 * teethBoost),
             tongueVisible: 0.05,
             eyebrowLift: 0.05,
           };
@@ -534,11 +545,11 @@ export class AudioLipSyncEngine {
         } else {
           target = {
             viseme: 'tongue_l',
-            openness: 0.32 * range,
+            openness: Math.min(1.0, 0.34 * range),
             width: 0.55,
             roundness: 0.1,
-            jawDrop: 0.26 * range,
-            teethVisible: 0.55,
+            jawDrop: Math.min(1.0, 0.28 * range),
+            teethVisible: Math.min(1.0, 0.58 * teethBoost),
             tongueVisible: 0.25,
             eyebrowLift: 0.05,
           };
