@@ -34,6 +34,8 @@ export class AudioLipSyncEngine {
   private dataArray: Uint8Array | null = null;
   private isPlaying = false;
   private playbackToken = 0;
+  private lastUpdateAt = 0;
+  private activePlaybackWatchdog: number | null = null;
   private smoothedViseme: DetailedViseme = { ...REST_VISEME };
 
   // For browser speechSynthesis procedural fallback
@@ -263,7 +265,15 @@ export class AudioLipSyncEngine {
     }
   }
 
+  private clearPlaybackWatchdog() {
+    if (this.activePlaybackWatchdog !== null) {
+      window.clearTimeout(this.activePlaybackWatchdog);
+      this.activePlaybackWatchdog = null;
+    }
+  }
+
   private stopActiveSource() {
+    this.clearPlaybackWatchdog();
     if (this.currentSource) {
       try {
         this.currentSource.onended = null;
@@ -307,19 +317,38 @@ export class AudioLipSyncEngine {
     this.currentSource = source;
     this.isPlaying = true;
     const activeToken = expectedToken ?? this.playbackToken;
+    const durationSec = decodedBuffer.duration / safeRate;
+    let settled = false;
 
-    source.onended = () => {
+    const finalizePlayback = () => {
+      if (settled) return;
+      settled = true;
+      this.clearPlaybackWatchdog();
       if (this.currentSource === source) {
         this.isPlaying = false;
         this.currentSource = null;
+      }
+      try {
+        source.disconnect();
+      } catch {
+        // ignore
       }
       if (activeToken === this.playbackToken && onEnded) {
         onEnded();
       }
     };
 
+    source.onended = finalizePlayback;
+    this.activePlaybackWatchdog = window.setTimeout(
+      finalizePlayback,
+      Math.max(1500, Math.ceil((durationSec + 2.5) * 1000))
+    );
+
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     source.start(0);
-    return decodedBuffer.duration / safeRate;
+    return durationSec;
   }
 
   // Procedural speaking for Web Speech API and interactive phoneme tests
@@ -385,6 +414,12 @@ export class AudioLipSyncEngine {
 
   // Call on every animation frame to get the instantaneous lip-sync targets
   public update(sensitivity = 1.0, range = 1.0): DetailedViseme {
+    const now = performance.now();
+    if (now - this.lastUpdateAt < 10) {
+      return this.smoothedViseme;
+    }
+    this.lastUpdateAt = now;
+
     let target: DetailedViseme = { ...REST_VISEME };
 
     if (this.isPlaying && this.analyser && this.dataArray) {

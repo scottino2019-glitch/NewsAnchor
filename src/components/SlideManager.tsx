@@ -16,6 +16,7 @@ import {
   Palette,
   Check,
 } from 'lucide-react';
+import { optimizeUploadedImage } from '../utils/imageOptimizer';
 
 interface SlideManagerProps {
   slides: NewsSlide[];
@@ -57,32 +58,36 @@ export const SlideManager: React.FC<SlideManagerProps> = ({
 
   const activeStats = calculateReadingTime(activeSlide?.script || '');
 
-  const handleBgFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleBgFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await optimizeUploadedImage(file, 1280, 720, 0.88);
+      if (dataUrl) {
         onUpdateSlide(activeSlideIndex, {
           backgroundTheme: 'custom',
           customBackgroundUrl: dataUrl,
         });
-      };
-      reader.readAsDataURL(file);
+      }
+    } catch (err) {
+      console.warn('Background upload error:', err);
     }
   };
 
-  const handlePipFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePipFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await optimizeUploadedImage(file, 960, 720, 0.88);
+      if (dataUrl) {
         onUpdateSlide(activeSlideIndex, {
           pipImageUrl: dataUrl,
         });
-      };
-      reader.readAsDataURL(file);
+      }
+    } catch (err) {
+      console.warn('PiP upload error:', err);
     }
   };
 

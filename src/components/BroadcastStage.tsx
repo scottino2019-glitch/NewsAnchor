@@ -28,6 +28,7 @@ interface BroadcastStageProps {
   onUploadPipImage?: (dataUrl: string) => void;
   isRecording: boolean;
   recordingSeconds: number;
+  pauseStageAnimations?: boolean;
 }
 
 export const BroadcastStage: React.FC<BroadcastStageProps> = ({
@@ -51,6 +52,7 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
   onUploadPipImage,
   isRecording,
   recordingSeconds,
+  pauseStageAnimations = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -158,6 +160,7 @@ export const BroadcastStage: React.FC<BroadcastStageProps> = ({
             sensitivity={avatarSettings.lipSyncSensitivity}
             mouthRange={avatarSettings.mouthMovementRange}
             isPlaying={isPlaying}
+            pauseDomAnimation={pauseStageAnimations}
           />
 
           {/* 4. BROADCAST GRAPHICS OVERLAY (LOWER THIRD & TICKER) */}

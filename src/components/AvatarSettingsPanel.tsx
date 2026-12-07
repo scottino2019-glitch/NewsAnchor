@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { lipSyncEngine } from '../utils/audioLipSync';
 import { computeMouthGeometry, resolveActiveMouthCoords } from '../utils/mouthRendering';
+import { optimizeUploadedImage } from '../utils/imageOptimizer';
 
 interface AvatarSettingsPanelProps {
   settings: AvatarSettings;
@@ -312,29 +313,29 @@ export const AvatarSettingsPanel: React.FC<AvatarSettingsPanelProps> = ({
     );
   };
 
-  const handleAvatarFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const dataUrl = event.target?.result as string;
-        const { coords, autoDetected } = await detectCustomMouthCoords(dataUrl);
-        setCalibrationHint(autoDetected ? 'auto' : 'manual');
-        setZoomAnchor({ x: coords.x, y: coords.y });
-        setZoomLevel(2.5);
-        onChange({
-          character: 'custom',
-          customAvatarUrl: dataUrl,
-          customMouthCoords: coords,
-          mouthCoordsByCharacter: {
-            ...(settings.mouthCoordsByCharacter || {}),
-            custom: coords,
-          },
-        });
-      };
-      reader.readAsDataURL(file);
-    }
     e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await optimizeUploadedImage(file, 896, 1200, 0.9);
+      if (!dataUrl) return;
+      const { coords, autoDetected } = await detectCustomMouthCoords(dataUrl);
+      setCalibrationHint(autoDetected ? 'auto' : 'manual');
+      setZoomAnchor({ x: coords.x, y: coords.y });
+      setZoomLevel(2.5);
+      onChange({
+        character: 'custom',
+        customAvatarUrl: dataUrl,
+        customMouthCoords: coords,
+        mouthCoordsByCharacter: {
+          ...(settings.mouthCoordsByCharacter || {}),
+          custom: coords,
+        },
+      });
+    } catch (err) {
+      console.warn('Avatar upload error:', err);
+    }
   };
 
   const updateMouthFromPointer = (clientX: number, clientY: number) => {

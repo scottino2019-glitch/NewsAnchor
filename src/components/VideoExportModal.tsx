@@ -12,6 +12,7 @@ interface VideoExportModalProps {
   onStopRecord: () => void;
   channelName: string;
   showCredits?: boolean;
+  errorMessage?: string | null;
 }
 
 export const VideoExportModal: React.FC<VideoExportModalProps> = ({
@@ -25,6 +26,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
   onStopRecord,
   channelName,
   showCredits = false,
+  errorMessage = null,
 }) => {
   if (!isOpen) return null;
 
@@ -35,8 +37,8 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-      <div className="relative w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85">
+      <div className="relative w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-6 space-y-5">
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <div className="p-2 rounded-xl bg-red-600/20 text-red-500">
@@ -59,14 +61,21 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
           </button>
         </div>
 
+        {errorMessage && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-950/70 border border-amber-500/40 text-amber-200 text-xs font-medium">
+            {errorMessage}
+          </div>
+        )}
+
         {/* Status / Preview Area */}
         <div className="p-5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col items-center text-center space-y-4">
           {isRecording ? (
             <div className="space-y-3">
               <div className="relative flex items-center justify-center">
-                <div className="w-16 h-16 rounded-full bg-red-600/20 flex items-center justify-center animate-ping absolute" />
-                <div className="w-16 h-16 rounded-full bg-red-600 flex items-center justify-center text-white shadow-xl">
-                  <Disc className="w-8 h-8 animate-spin" />
+                <div className="w-16 h-16 rounded-full bg-red-600/20 border-2 border-red-500/60 flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-full bg-red-600 flex items-center justify-center text-white shadow-xl">
+                    <Disc className="w-7 h-7" />
+                  </div>
                 </div>
               </div>
               <div>

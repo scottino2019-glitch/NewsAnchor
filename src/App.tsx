@@ -39,10 +39,50 @@ import {
   CheckCircle,
 } from 'lucide-react';
 
+const DRAFT_STORAGE_KEY = 'studiotg_draft_v1';
+
+interface StudioDraft {
+  slides?: NewsSlide[];
+  activeSlideIndex?: number;
+  avatarSettings?: AvatarSettings;
+  broadcastSettings?: BroadcastSettings;
+  creditsSettings?: CreditsSettings;
+  selectedLanguageCode?: string;
+  voiceGender?: 'female' | 'male';
+  selectedVoice?: string;
+  voicePitch?: number;
+  voiceRate?: number;
+  speechStyle?: string;
+}
+
+function loadStudioDraft(): StudioDraft | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
+  const initialDraft = useRef<StudioDraft | null>(null);
+  if (initialDraft.current === null) {
+    initialDraft.current = loadStudioDraft() || {};
+  }
+  const draft = initialDraft.current;
+
   // State: Slides Rundown
-  const [slides, setSlides] = useState<NewsSlide[]>(INITIAL_SLIDES);
-  const [activeSlideIndex, setActiveSlideIndex] = useState<number>(0);
+  const [slides, setSlides] = useState<NewsSlide[]>(
+    Array.isArray(draft.slides) && draft.slides.length > 0 ? draft.slides : INITIAL_SLIDES
+  );
+  const [activeSlideIndex, setActiveSlideIndex] = useState<number>(() => {
+    const count = Array.isArray(draft.slides) && draft.slides.length > 0 ? draft.slides.length : INITIAL_SLIDES.length;
+    const idx = typeof draft.activeSlideIndex === 'number' ? draft.activeSlideIndex : 0;
+    return Math.max(0, Math.min(count - 1, idx));
+  });
 
   // State: Avatar Settings
   const [avatarSettings, setAvatarSettings] = useState<AvatarSettings>({
@@ -54,6 +94,7 @@ export default function App() {
     mouthMovementRange: 1.0,
     blinkRate: 18,
     headMovement: true,
+    ...(draft.avatarSettings || {}),
   });
 
   // State: Broadcast Graphics & Ticker
@@ -68,6 +109,7 @@ export default function App() {
     showClock: true,
     liveBadgeText: 'DIRETTA',
     fontFamily: 'sans-serif',
+    ...(draft.broadcastSettings || {}),
   });
 
   // State: Closing Credits
@@ -79,17 +121,28 @@ export default function App() {
     scrollDuration: 25,
     showFinalLogo: true,
     fontSize: 'extra_large',
+    ...(draft.creditsSettings || {}),
   });
 
   const [selectedLanguage, setSelectedLanguage] = useState<LanguageOption>(
-    SUPPORTED_LANGUAGES[0] // Italiano
+    () =>
+      SUPPORTED_LANGUAGES.find((l) => l.code === draft.selectedLanguageCode) ||
+      SUPPORTED_LANGUAGES[0]
   );
-  const [voiceGender, setVoiceGender] = useState<'female' | 'male'>('female');
-  const [selectedVoice, setSelectedVoice] = useState<string>('studio-it-elena');
-  const [voicePitch, setVoicePitch] = useState<number>(1.0);
-  const [voiceRate, setVoiceRate] = useState<number>(1.0);
+  const [voiceGender, setVoiceGender] = useState<'female' | 'male'>(
+    draft.voiceGender === 'male' ? 'male' : 'female'
+  );
+  const [selectedVoice, setSelectedVoice] = useState<string>(
+    draft.selectedVoice || 'studio-it-elena'
+  );
+  const [voicePitch, setVoicePitch] = useState<number>(
+    typeof draft.voicePitch === 'number' ? draft.voicePitch : 1.0
+  );
+  const [voiceRate, setVoiceRate] = useState<number>(
+    typeof draft.voiceRate === 'number' ? draft.voiceRate : 1.0
+  );
   const [speechStyle, setSpeechStyle] = useState<string>(
-    'Clear, professional television news anchor broadcast tone'
+    draft.speechStyle || 'Clear, professional television news anchor broadcast tone'
   );
 
   // Studio Flow & Playback
@@ -111,6 +164,7 @@ export default function App() {
     recordedSeconds: 0,
     downloadUrl: null,
     mimeType: 'video/webm',
+    errorMessage: null,
   });
 
   // Refs for current values in callbacks
@@ -140,8 +194,10 @@ export default function App() {
 
   const playbackRunIdRef = useRef<number>(0);
   const slideAdvanceTimerRef = useRef<number | null>(null);
+  const creditsAutoStopTimerRef = useRef<number | null>(null);
 
   const isRecordingRef = useRef(false);
+  const isStartingRecordRef = useRef(false);
 
   const selectedVoiceRef = useRef(selectedVoice);
   selectedVoiceRef.current = selectedVoice;
@@ -155,6 +211,90 @@ export default function App() {
   const voiceRateRef = useRef(voiceRate);
   voiceRateRef.current = voiceRate;
 
+  // Persist user's newsroom project draft so edits are never lost on refresh/crash
+  useEffect(() => {
+    const saveTimer = window.setTimeout(() => {
+      try {
+        const payload: StudioDraft = {
+          slides,
+          activeSlideIndex,
+          avatarSettings,
+          broadcastSettings,
+          creditsSettings,
+          selectedLanguageCode: selectedLanguage.code,
+          voiceGender,
+          selectedVoice,
+          voicePitch,
+          voiceRate,
+          speechStyle,
+        };
+        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Quota fallback: persist all text, branding & slides without large data:image payloads
+        try {
+          const compactSlides = slides.map((s) => ({
+            ...s,
+            customBackgroundUrl:
+              s.customBackgroundUrl && s.customBackgroundUrl.length > 150000
+                ? ''
+                : s.customBackgroundUrl,
+            pipImageUrl:
+              s.pipImageUrl && s.pipImageUrl.length > 150000 ? '' : s.pipImageUrl,
+          }));
+          const compactAvatar: AvatarSettings = {
+            ...avatarSettings,
+            customAvatarUrl:
+              avatarSettings.customAvatarUrl && avatarSettings.customAvatarUrl.length > 150000
+                ? undefined
+                : avatarSettings.customAvatarUrl,
+          };
+          window.localStorage.setItem(
+            DRAFT_STORAGE_KEY,
+            JSON.stringify({
+              slides: compactSlides,
+              activeSlideIndex,
+              avatarSettings: compactAvatar,
+              broadcastSettings,
+              creditsSettings,
+              selectedLanguageCode: selectedLanguage.code,
+              voiceGender,
+              selectedVoice,
+              voicePitch,
+              voiceRate,
+              speechStyle,
+            })
+          );
+        } catch {
+          // ignore storage unavailability
+        }
+      }
+    }, 400);
+    return () => window.clearTimeout(saveTimer);
+  }, [
+    slides,
+    activeSlideIndex,
+    avatarSettings,
+    broadcastSettings,
+    creditsSettings,
+    selectedLanguage,
+    voiceGender,
+    selectedVoice,
+    voicePitch,
+    voiceRate,
+    speechStyle,
+  ]);
+
+  // Warn before accidental navigation/refresh while recording
+  useEffect(() => {
+    if (!recorderState.isRecording) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [recorderState.isRecording]);
+
   const clearPendingSlideAdvance = () => {
     if (slideAdvanceTimerRef.current !== null) {
       window.clearTimeout(slideAdvanceTimerRef.current);
@@ -162,13 +302,30 @@ export default function App() {
     }
   };
 
+  const clearCreditsAutoStop = () => {
+    if (creditsAutoStopTimerRef.current !== null) {
+      window.clearTimeout(creditsAutoStopTimerRef.current);
+      creditsAutoStopTimerRef.current = null;
+    }
+  };
+
   const stopAllPlayback = () => {
     playbackRunIdRef.current++;
     clearPendingSlideAdvance();
+    clearCreditsAutoStop();
     ttsService.stopSpeaking();
     setIsPlaying(false);
     isPlayingRef.current = false;
   };
+
+  useEffect(() => {
+    return () => {
+      stopAllPlayback();
+      canvasBroadcastRenderer.stop();
+      videoRecorder.stopRecording();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleToggleCredits = (show: boolean) => {
     if (show) {
@@ -224,6 +381,25 @@ export default function App() {
         showCreditsRef.current = true;
         setCreditsRestartSignal((n) => n + 1);
         canvasBroadcastRenderer.restartCredits();
+        if (isRecordingRef.current) {
+          clearCreditsAutoStop();
+          const creditsDurationMs =
+            (Math.max(10, creditsRef.current.scrollDuration || 25) + 1.5) * 1000;
+          creditsAutoStopTimerRef.current = window.setTimeout(() => {
+            creditsAutoStopTimerRef.current = null;
+            if (isRecordingRef.current) {
+              handleStopRecord();
+            }
+          }, creditsDurationMs);
+        }
+      } else if (isRecordingRef.current) {
+        clearCreditsAutoStop();
+        creditsAutoStopTimerRef.current = window.setTimeout(() => {
+          creditsAutoStopTimerRef.current = null;
+          if (isRecordingRef.current) {
+            handleStopRecord();
+          }
+        }, 1000);
       }
       return;
     }
@@ -291,54 +467,81 @@ export default function App() {
   // Recording controls
   const handleStartRecord = async () => {
     setIsExportModalOpen(true);
+    if (isStartingRecordRef.current) return;
+    isStartingRecordRef.current = true;
 
-    // Stop previous audio & sequence to start cleanly with the recording
-    stopAllPlayback();
-    isRecordingRef.current = true;
-
-    // Explicitly resume Web Audio context on user gesture
-    const ctx = lipSyncEngine.initAudioContext();
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
-
-    const wasShowingCredits = showCreditsRef.current;
-
-    // Start canvas renderer loop
-    canvasBroadcastRenderer.start(
-      () => activeSlideRef.current,
-      () => avatarRef.current,
-      () => broadcastRef.current,
-      () => creditsRef.current,
-      () => showCreditsRef.current
-    );
-
-    const canvas = canvasBroadcastRenderer.getCanvas();
-    const success = await videoRecorder.startRecording(canvas, (state) => {
-      isRecordingRef.current = state.isRecording;
-      setRecorderState(state);
-    });
-
-    if (!success) {
-      isRecordingRef.current = false;
-      canvasBroadcastRenderer.stop();
+    try {
+      // Stop previous audio & sequence to start cleanly with the recording
       stopAllPlayback();
+      isRecordingRef.current = true;
+
+      // Explicitly resume Web Audio context on user gesture
+      const ctx = lipSyncEngine.initAudioContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      const wasShowingCredits = showCreditsRef.current && !recorderState.downloadUrl;
+      if (!wasShowingCredits) {
+        setShowCredits(false);
+        showCreditsRef.current = false;
+      }
+
+      // Start canvas renderer loop (internally clears any prior loop and paints frame 0 synchronously)
+      canvasBroadcastRenderer.start(
+        () => activeSlideRef.current,
+        () => avatarRef.current,
+        () => broadcastRef.current,
+        () => creditsRef.current,
+        () => showCreditsRef.current
+      );
+
+      const canvas = canvasBroadcastRenderer.getCanvas();
+      const success = await videoRecorder.startRecording(canvas, (state) => {
+        isRecordingRef.current = state.isRecording;
+        setRecorderState(state);
+        if (!state.isRecording) {
+          canvasBroadcastRenderer.stop();
+          stopAllPlayback();
+        }
+      });
+
+      if (!success) {
+        isRecordingRef.current = false;
+        canvasBroadcastRenderer.stop();
+        stopAllPlayback();
+        return;
+      }
+
+      if (!wasShowingCredits && isRecordingRef.current) {
+        const startIdx =
+          activeIndexRef.current >= 0 && activeIndexRef.current < slidesRef.current.length
+            ? activeIndexRef.current
+            : 0;
+        const runId = ++playbackRunIdRef.current;
+        setIsPlaying(true);
+        isPlayingRef.current = true;
+        await playSlideSequence(startIdx, runId);
+      }
+    } finally {
+      isStartingRecordRef.current = false;
+    }
+  };
+
+  const handleOpenOrStartExport = () => {
+    if (isRecordingRef.current || recorderState.downloadUrl) {
+      setIsExportModalOpen(true);
       return;
     }
-
-    if (!wasShowingCredits && isRecordingRef.current) {
-      const runId = ++playbackRunIdRef.current;
-      setIsPlaying(true);
-      isPlayingRef.current = true;
-      await playSlideSequence(activeSlideIndex, runId);
-    }
+    handleStartRecord();
   };
 
   const handleStopRecord = () => {
     isRecordingRef.current = false;
-    videoRecorder.stopRecording();
-    canvasBroadcastRenderer.stop();
+    clearCreditsAutoStop();
     stopAllPlayback();
+    canvasBroadcastRenderer.stop();
+    videoRecorder.stopRecording();
   };
 
   // Translation across all slides with Google Translate
@@ -553,7 +756,7 @@ export default function App() {
 
           {/* Video Record / Export Button */}
           <button
-            onClick={handleStartRecord}
+            onClick={handleOpenOrStartExport}
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30 text-xs font-bold transition-all shadow-md"
           >
             <Video className="w-4 h-4" />
@@ -615,6 +818,7 @@ export default function App() {
               }}
               isRecording={recorderState.isRecording}
               recordingSeconds={recorderState.recordedSeconds}
+              pauseStageAnimations={recorderState.isRecording && isExportModalOpen}
             />
           </section>
 
@@ -780,6 +984,7 @@ export default function App() {
         onStopRecord={handleStopRecord}
         channelName={broadcastSettings.channelName}
         showCredits={showCredits}
+        errorMessage={recorderState.errorMessage}
       />
     </div>
   );

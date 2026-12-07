@@ -312,35 +312,46 @@ export class TTSService {
       let audioBase64: string | undefined = cached?.audioData;
 
       if (!cached) {
-        const response = await fetch('/api/tts/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            language: languageCode,
-            voice: voiceName,
-          }),
-          signal: controller.signal,
-        });
+        const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+        try {
+          const response = await fetch('/api/tts/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text,
+              language: languageCode,
+              voice: voiceName,
+            }),
+            signal: controller.signal,
+          });
 
-        if (myToken !== this.speechToken) {
-          return { source: 'google_tts', duration: 0 };
-        }
+          if (myToken !== this.speechToken) {
+            return { source: 'google_tts', duration: 0 };
+          }
 
-        if (response.ok) {
-          const data = await response.json();
-          if (data.chunks && Array.isArray(data.chunks) && data.chunks.length > 0) {
-            chunksData = data.chunks;
+          if (response.ok) {
+            const data = await response.json();
+            if (data.chunks && Array.isArray(data.chunks) && data.chunks.length > 0) {
+              chunksData = data.chunks;
+            }
+            if (data.audioData) {
+              audioBase64 = data.audioData;
+            }
+            if (chunksData || audioBase64) {
+              if (this.audioCache.size >= 30) {
+                const oldestKey = this.audioCache.keys().next().value;
+                if (oldestKey !== undefined) {
+                  this.audioCache.delete(oldestKey);
+                }
+              }
+              this.audioCache.set(cacheKey, {
+                chunks: chunksData,
+                audioData: audioBase64,
+              });
+            }
           }
-          if (data.audioData) {
-            audioBase64 = data.audioData;
-          }
-          if (chunksData || audioBase64) {
-            this.audioCache.set(cacheKey, {
-              chunks: chunksData,
-              audioData: audioBase64,
-            });
-          }
+        } finally {
+          window.clearTimeout(timeoutId);
         }
       }
 

@@ -5,29 +5,51 @@ export interface RecorderState {
   recordedSeconds: number;
   downloadUrl: string | null;
   mimeType: string;
+  errorMessage?: string | null;
 }
 
 export class VideoRecorder {
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private intervalTimer: number | null = null;
+  private stopFallbackTimer: number | null = null;
   private seconds = 0;
   private lastDownloadUrl: string | null = null;
   private activeVideoStream: MediaStream | null = null;
+  private activeMimeType = 'video/webm';
   private onStateChange?: (state: RecorderState) => void;
+
+  private clearTimers() {
+    if (this.intervalTimer !== null) {
+      clearInterval(this.intervalTimer);
+      this.intervalTimer = null;
+    }
+    if (this.stopFallbackTimer !== null) {
+      clearTimeout(this.stopFallbackTimer);
+      this.stopFallbackTimer = null;
+    }
+  }
 
   private cleanupStreams() {
     if (this.activeVideoStream) {
-      this.activeVideoStream.getTracks().forEach((t) => t.stop());
+      this.activeVideoStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
       this.activeVideoStream = null;
     }
     lipSyncEngine.releaseRecordingAudioStream();
   }
 
   private cleanupPreviousRecorder() {
+    this.clearTimers();
     if (this.mediaRecorder) {
       this.mediaRecorder.ondataavailable = null;
       this.mediaRecorder.onstop = null;
+      this.mediaRecorder.onerror = null;
       if (this.mediaRecorder.state !== 'inactive') {
         try {
           this.mediaRecorder.stop();
@@ -38,15 +60,43 @@ export class VideoRecorder {
       this.mediaRecorder = null;
     }
     this.cleanupStreams();
-    if (this.intervalTimer) {
-      clearInterval(this.intervalTimer);
-      this.intervalTimer = null;
+    this.recordedChunks = [];
+  }
+
+  private finalizeRecording(errorMessage: string | null = null) {
+    this.clearTimers();
+    const chunks = this.recordedChunks;
+    this.recordedChunks = [];
+    this.mediaRecorder = null;
+    this.cleanupStreams();
+
+    let url: string | null = null;
+    if (chunks.length > 0) {
+      try {
+        const blob = new Blob(chunks, { type: this.activeMimeType });
+        if (blob.size > 0) {
+          url = URL.createObjectURL(blob);
+          this.lastDownloadUrl = url;
+        }
+      } catch (err) {
+        console.warn('Error finalizing recorded video blob:', err);
+      }
+    }
+
+    if (this.onStateChange) {
+      this.onStateChange({
+        isRecording: false,
+        recordedSeconds: this.seconds,
+        downloadUrl: url,
+        mimeType: this.activeMimeType,
+        errorMessage,
+      });
     }
   }
 
   private createMediaRecorder(stream: MediaStream, mimeType: string): MediaRecorder {
     const optionAttempts: MediaRecorderOptions[] = [
-      { mimeType, videoBitsPerSecond: 2500000, audioBitsPerSecond: 128000 },
+      { mimeType, videoBitsPerSecond: 2000000, audioBitsPerSecond: 128000 },
       { mimeType },
       {},
     ];
@@ -102,38 +152,32 @@ export class VideoRecorder {
         'video/mp4;codecs=avc1,mp4a.40.2',
         'video/mp4',
       ];
-      const mimeType = candidates.find((c) => MediaRecorder.isTypeSupported(c)) || 'video/webm';
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidates.find((c) => MediaRecorder.isTypeSupported(c)) || 'video/webm'
+          : 'video/webm';
 
       const recorder = this.createMediaRecorder(combinedStream, mimeType);
       const effectiveMimeType = recorder.mimeType || mimeType;
+      this.activeMimeType = effectiveMimeType;
       this.mediaRecorder = recorder;
 
       recorder.ondataavailable = (event) => {
+        if (this.mediaRecorder !== recorder) return;
         if (event.data && event.data.size > 0) {
           this.recordedChunks.push(event.data);
         }
       };
 
+      recorder.onerror = (event: any) => {
+        if (this.mediaRecorder !== recorder) return;
+        console.error('MediaRecorder runtime error:', event?.error || event);
+        this.finalizeRecording('Errore durante la codifica video. Registrazione salvata fino a questo punto.');
+      };
+
       recorder.onstop = () => {
         if (this.mediaRecorder !== recorder) return;
-        const blob = new Blob(this.recordedChunks, { type: effectiveMimeType });
-        const url = URL.createObjectURL(blob);
-        this.lastDownloadUrl = url;
-        this.mediaRecorder = null;
-        this.cleanupStreams();
-
-        if (this.intervalTimer) {
-          clearInterval(this.intervalTimer);
-          this.intervalTimer = null;
-        }
-        if (this.onStateChange) {
-          this.onStateChange({
-            isRecording: false,
-            recordedSeconds: this.seconds,
-            downloadUrl: url,
-            mimeType: effectiveMimeType,
-          });
-        }
+        this.finalizeRecording(null);
       };
 
       recorder.start(1000);
@@ -146,6 +190,7 @@ export class VideoRecorder {
             recordedSeconds: this.seconds,
             downloadUrl: null,
             mimeType: effectiveMimeType,
+            errorMessage: null,
           });
         }
       }, 1000);
@@ -155,24 +200,52 @@ export class VideoRecorder {
         recordedSeconds: 0,
         downloadUrl: null,
         mimeType: effectiveMimeType,
+        errorMessage: null,
       });
 
       return true;
     } catch (err) {
       console.error('Error starting video recording:', err);
       this.cleanupStreams();
+      if (this.onStateChange) {
+        this.onStateChange({
+          isRecording: false,
+          recordedSeconds: 0,
+          downloadUrl: null,
+          mimeType: this.activeMimeType,
+          errorMessage: 'Impossibile avviare la registrazione video in questo browser.',
+        });
+      }
       return false;
     }
   }
 
   public stopRecording() {
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      this.mediaRecorder.stop();
+    this.clearTimers();
+    const recorder = this.mediaRecorder;
+    if (!recorder || recorder.state === 'inactive') {
+      if (recorder) {
+        this.finalizeRecording(null);
+      } else {
+        this.cleanupStreams();
+      }
+      return;
     }
-    if (this.intervalTimer) {
-      clearInterval(this.intervalTimer);
-      this.intervalTimer = null;
+
+    try {
+      recorder.stop();
+    } catch (err) {
+      console.warn('Error calling MediaRecorder.stop():', err);
+      this.finalizeRecording(null);
+      return;
     }
+
+    // Safety fallback if Chrome ever stalls onstop on an ended capture stream
+    this.stopFallbackTimer = window.setTimeout(() => {
+      if (this.mediaRecorder === recorder) {
+        this.finalizeRecording(null);
+      }
+    }, 2500);
   }
 }
 

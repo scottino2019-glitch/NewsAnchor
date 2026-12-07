@@ -3,15 +3,38 @@ import { lipSyncEngine } from './audioLipSync';
 import { AVATAR_PROFILES } from '../data/stockAssets';
 import { computeMouthGeometry, resolveActiveMouthCoords } from './mouthRendering';
 
+interface CachedCanvasImage {
+  status: 'loading' | 'ready' | 'error';
+  canvas?: HTMLCanvasElement;
+  width: number;
+  height: number;
+}
+
+const MAX_IMAGE_CACHE_ENTRIES = 24;
+
 export class CanvasBroadcastRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private isRunning = false;
   private animId: number | null = null;
+  private heartbeatId: number | null = null;
   private startTime = 0;
+  private lastRenderTime = 0;
 
-  // Cached assets
-  private pipImageCache = new Map<string, HTMLImageElement>();
+  // Bounded pre-rasterized image cache (eliminates multi-megapixel re-sampling & CORS taint crashes)
+  private imageCache = new Map<string, CachedCanvasImage>();
+
+  // Cached static 1280x720 background layer
+  private bgCacheCanvas: HTMLCanvasElement;
+  private bgCacheCtx: CanvasRenderingContext2D;
+  private bgCacheKey = '';
+
+  // Cached ticker & clock metrics to minimize per-frame GC pressure
+  private cachedTickerText = '';
+  private cachedTickerWidth = 0;
+  private lastClockSec = -1;
+  private cachedClockStr = '';
+
   private creditsStartTime: number | null = null;
   private lastShowCredits = false;
 
@@ -19,23 +42,129 @@ export class CanvasBroadcastRenderer {
     this.canvas = document.createElement('canvas');
     this.canvas.width = 1280;
     this.canvas.height = 720;
-    this.ctx = this.canvas.getContext('2d')!;
+    this.ctx = this.canvas.getContext('2d', { alpha: false })!;
+
+    this.bgCacheCanvas = document.createElement('canvas');
+    this.bgCacheCanvas.width = 1280;
+    this.bgCacheCanvas.height = 720;
+    this.bgCacheCtx = this.bgCacheCanvas.getContext('2d', { alpha: false })!;
   }
 
   public getCanvas(): HTMLCanvasElement {
     return this.canvas;
   }
 
-  private getImage(url?: string): HTMLImageElement | null {
-    if (!url) return null;
-    let img = this.pipImageCache.get(url);
-    if (!img) {
-      img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = url;
-      this.pipImageCache.set(url, img);
+  private setCacheEntry(url: string, entry: CachedCanvasImage) {
+    if (this.imageCache.size >= MAX_IMAGE_CACHE_ENTRIES && !this.imageCache.has(url)) {
+      const oldestKey = this.imageCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.imageCache.delete(oldestKey);
+      }
     }
-    return img.complete && img.naturalWidth > 0 ? img : null;
+    this.imageCache.set(url, entry);
+  }
+
+  private rasterizeImageToCache(url: string, img: HTMLImageElement): boolean {
+    try {
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (!srcW || !srcH) return false;
+
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / srcW, maxDim / srcH);
+      const dstW = Math.max(1, Math.round(srcW * scale));
+      const dstH = Math.max(1, Math.round(srcH * scale));
+
+      const off = document.createElement('canvas');
+      off.width = dstW;
+      off.height = dstH;
+      const offCtx = off.getContext('2d');
+      if (!offCtx) return false;
+
+      offCtx.imageSmoothingEnabled = true;
+      offCtx.imageSmoothingQuality = 'high';
+      offCtx.drawImage(img, 0, 0, dstW, dstH);
+
+      // Verify the offscreen canvas was not tainted by non-CORS image data
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        try {
+          offCtx.getImageData(0, 0, 1, 1);
+        } catch {
+          this.setCacheEntry(url, { status: 'error', width: 0, height: 0 });
+          return false;
+        }
+      }
+
+      this.setCacheEntry(url, {
+        status: 'ready',
+        canvas: off,
+        width: dstW,
+        height: dstH,
+      });
+      return true;
+    } catch {
+      this.setCacheEntry(url, { status: 'error', width: 0, height: 0 });
+      return false;
+    }
+  }
+
+  private async fetchCorsFallbackImage(url: string) {
+    try {
+      const res = await fetch(url, {
+        mode: 'cors',
+        cache: 'reload',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Blob image decode error'));
+          el.src = objUrl;
+        });
+        this.rasterizeImageToCache(url, img);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    } catch {
+      this.setCacheEntry(url, { status: 'error', width: 0, height: 0 });
+    }
+  }
+
+  private getImage(url?: string): { canvas: HTMLCanvasElement; width: number; height: number } | null {
+    if (!url) return null;
+    const cached = this.imageCache.get(url);
+    if (cached) {
+      if (cached.status === 'ready' && cached.canvas) {
+        return { canvas: cached.canvas, width: cached.width, height: cached.height };
+      }
+      return null;
+    }
+
+    this.setCacheEntry(url, { status: 'loading', width: 0, height: 0 });
+
+    const img = new Image();
+    const isRemote = url.startsWith('http://') || url.startsWith('https://');
+    if (isRemote) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      if (!this.rasterizeImageToCache(url, img) && isRemote) {
+        this.fetchCorsFallbackImage(url);
+      }
+    };
+    img.onerror = () => {
+      if (isRemote) {
+        this.fetchCorsFallbackImage(url);
+      } else {
+        this.setCacheEntry(url, { status: 'error', width: 0, height: 0 });
+      }
+    };
+    img.src = url;
+    return null;
   }
 
   public start(
@@ -45,44 +174,76 @@ export class CanvasBroadcastRenderer {
     getCreditsSettings: () => CreditsSettings,
     getShowCredits: () => boolean
   ) {
+    // Always terminate any prior loop before starting a fresh recording session
+    this.stop();
+
     this.isRunning = true;
     this.startTime = performance.now();
+    this.lastRenderTime = 0;
     this.creditsStartTime = null;
     this.lastShowCredits = false;
+    this.bgCacheKey = '';
 
-    // Throttle canvas rendering to 30 FPS to reduce CPU load and match recorder capture stream
     const targetFps = 30;
     const interval = 1000 / targetFps;
-    let lastRenderTime = 0;
+
+    const paintNow = (time: number) => {
+      this.lastRenderTime = time;
+      this.renderFrameSafe(
+        time,
+        getCurrentSlide(),
+        getAvatarSettings(),
+        getBroadcastSettings(),
+        getCreditsSettings(),
+        getShowCredits()
+      );
+    };
+
+    // Paint initial frame synchronously so captureStream(30) immediately has a valid video frame
+    paintNow(this.startTime);
 
     const loop = (time: number) => {
       if (!this.isRunning) return;
 
-      const elapsed = time - lastRenderTime;
+      const elapsed = time - this.lastRenderTime;
       if (elapsed >= interval) {
-        lastRenderTime = time - (elapsed % interval);
-        const slide = getCurrentSlide();
-        const avatar = getAvatarSettings();
-        const broadcast = getBroadcastSettings();
-        const credits = getCreditsSettings();
-        const showCredits = getShowCredits();
-
-        this.renderFrame(time, slide, avatar, broadcast, credits, showCredits);
+        this.lastRenderTime = time - (elapsed % interval);
+        this.renderFrameSafe(
+          time,
+          getCurrentSlide(),
+          getAvatarSettings(),
+          getBroadcastSettings(),
+          getCreditsSettings(),
+          getShowCredits()
+        );
       }
 
       this.animId = requestAnimationFrame(loop);
     };
 
     this.animId = requestAnimationFrame(loop);
+
+    // Fallback heartbeat keeps frames feeding MediaRecorder even if backgrounded/throttled
+    this.heartbeatId = window.setInterval(() => {
+      if (!this.isRunning) return;
+      const now = performance.now();
+      if (now - this.lastRenderTime >= 90) {
+        paintNow(now);
+      }
+    }, 100);
   }
 
   public stop() {
     this.isRunning = false;
     this.creditsStartTime = null;
     this.lastShowCredits = false;
-    if (this.animId) {
+    if (this.animId !== null) {
       cancelAnimationFrame(this.animId);
       this.animId = null;
+    }
+    if (this.heartbeatId !== null) {
+      clearInterval(this.heartbeatId);
+      this.heartbeatId = null;
     }
   }
 
@@ -92,7 +253,7 @@ export class CanvasBroadcastRenderer {
     }
   }
 
-  private renderFrame(
+  private renderFrameSafe(
     time: number,
     slide: NewsSlide,
     avatar: AvatarSettings,
@@ -100,16 +261,38 @@ export class CanvasBroadcastRenderer {
     credits: CreditsSettings,
     showCredits: boolean
   ) {
-    const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const elapsedSec = (time - this.startTime) / 1000;
+    try {
+      this.renderFrame(time, slide, avatar, broadcast, credits, showCredits);
+    } catch (err) {
+      console.warn('Broadcast canvas render error recovered:', err);
+    }
+  }
 
-    // 1. CLEAR & BACKGROUND
+  private ensureBackgroundCached(slide: NewsSlide, w: number, h: number) {
+    let customImgReady = false;
+    let customImg: { canvas: HTMLCanvasElement; width: number; height: number } | null = null;
     if (slide.backgroundTheme === 'custom' && slide.customBackgroundUrl) {
-      const bgImg = this.getImage(slide.customBackgroundUrl);
-      if (bgImg) {
-        ctx.drawImage(bgImg, 0, 0, w, h);
+      customImg = this.getImage(slide.customBackgroundUrl);
+      customImgReady = Boolean(customImg);
+    }
+
+    const key = [
+      slide.backgroundTheme,
+      slide.customBackgroundUrl || '',
+      customImgReady ? '1' : '0',
+      slide.customBackgroundColor || '',
+      slide.customGradientFrom || '',
+      slide.customGradientTo || '',
+    ].join('|');
+
+    if (this.bgCacheKey === key) return;
+    this.bgCacheKey = key;
+
+    const ctx = this.bgCacheCtx;
+
+    if (slide.backgroundTheme === 'custom' && slide.customBackgroundUrl) {
+      if (customImg) {
+        ctx.drawImage(customImg.canvas, 0, 0, w, h);
         ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
         ctx.fillRect(0, 0, w, h);
       } else {
@@ -249,7 +432,6 @@ export class CanvasBroadcastRenderer {
       pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
       ctx.stroke();
     } else {
-      // neutral_studio (clean modern architectural studio)
       const grad = ctx.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, '#334155');
       grad.addColorStop(0.6, '#1e293b');
@@ -268,6 +450,26 @@ export class CanvasBroadcastRenderer {
       ctx.moveTo(0, h - 175);
       ctx.lineTo(w, h - 175);
       ctx.stroke();
+    }
+  }
+
+  private renderFrame(
+    time: number,
+    slide: NewsSlide,
+    avatar: AvatarSettings,
+    broadcast: BroadcastSettings,
+    credits: CreditsSettings,
+    showCredits: boolean
+  ) {
+    const ctx = this.ctx;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const elapsedSec = (time - this.startTime) / 1000;
+
+    // 1. FAST CACHED STUDIO BACKGROUND BLIT
+    if (!showCredits) {
+      this.ensureBackgroundCached(slide, w, h);
+      ctx.drawImage(this.bgCacheCanvas, 0, 0);
     }
 
     // 2. CLOSING CREDITS FULL SCREEN OVERLAY
@@ -298,39 +500,31 @@ export class CanvasBroadcastRenderer {
     this.renderTicker(ctx, w, h, broadcast, elapsedSec);
 
     // 6. TOP WATERMARK & LIVE BUG
-    this.renderTopBug(ctx, w, h, broadcast);
+    this.renderTopBug(ctx, w, h, broadcast, time);
   }
 
   private renderPip(
     ctx: CanvasRenderingContext2D,
     w: number,
-    h: number,
+    _h: number,
     slide: NewsSlide
   ) {
-    // 1. Determine geometry based on chosen pipPosition
     const position = slide.pipPosition || 'top_right';
 
     let pipW = 340;
     let pipH = 220;
     let pipX = w - pipW - 24;
-    let pipY = 74;
+    const pipY = 74;
     let titleFontSize = 13;
     let subtitleFontSize = 11;
     let captionH = 48;
 
     if (position === 'top_left') {
-      pipW = 340;
-      pipH = 220;
       pipX = 24;
-      pipY = 74;
-      captionH = 48;
-      titleFontSize = 13;
-      subtitleFontSize = 11;
     } else if (position === 'corner_large') {
       pipW = 410;
       pipH = 265;
       pipX = w - pipW - 24;
-      pipY = 74;
       captionH = 54;
       titleFontSize = 15;
       subtitleFontSize = 12;
@@ -338,31 +532,20 @@ export class CanvasBroadcastRenderer {
       pipW = 510;
       pipH = 380;
       pipX = w - pipW - 24;
-      pipY = 74;
       captionH = 62;
       titleFontSize = 16;
       subtitleFontSize = 13;
-    } else {
-      // 'top_right' (default)
-      pipW = 340;
-      pipH = 220;
-      pipX = w - pipW - 24;
-      pipY = 74;
-      captionH = 48;
-      titleFontSize = 13;
-      subtitleFontSize = 11;
     }
 
     const imageH = pipH - captionH;
     const radius = 12;
 
+    // Fast layered drop shadow (replaces slow per-frame shadowBlur Gaussian pass)
     ctx.save();
-
-    // 2. Outer card shadow for elevation depth
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
-    ctx.shadowBlur = 22;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.beginPath();
+    ctx.roundRect(pipX - 3, pipY + 6, pipW + 6, pipH + 6, radius + 2);
+    ctx.fill();
 
     // Card background
     ctx.beginPath();
@@ -370,7 +553,6 @@ export class CanvasBroadcastRenderer {
     ctx.fillStyle = '#090d16';
     ctx.fill();
 
-    // Glowing border ring
     const borderGrad = ctx.createLinearGradient(pipX, pipY, pipX + pipW, pipY + pipH);
     borderGrad.addColorStop(0, '#dc2626');
     borderGrad.addColorStop(0.5, '#0ea5e9');
@@ -378,10 +560,9 @@ export class CanvasBroadcastRenderer {
     ctx.strokeStyle = borderGrad;
     ctx.lineWidth = 2.5;
     ctx.stroke();
+    ctx.restore();
 
-    ctx.restore(); // remove shadow for inner rendering
-
-    // 3. Image Area with object-cover clipping
+    // Image Area with object-cover clipping
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(pipX, pipY, pipW, imageH, [radius, radius, 0, 0]);
@@ -390,18 +571,17 @@ export class CanvasBroadcastRenderer {
     if (slide.pipImageUrl) {
       const img = this.getImage(slide.pipImageUrl);
       if (img) {
-        // High quality object-cover scaling
-        const imgAspect = img.naturalWidth / img.naturalHeight;
+        const imgAspect = img.width / img.height;
         const boxAspect = pipW / imageH;
-        let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+        let sx = 0, sy = 0, sw = img.width, sh = img.height;
         if (imgAspect > boxAspect) {
-          sw = img.naturalHeight * boxAspect;
-          sx = (img.naturalWidth - sw) / 2;
+          sw = img.height * boxAspect;
+          sx = (img.width - sw) / 2;
         } else {
-          sh = img.naturalWidth / boxAspect;
-          sy = (img.naturalHeight - sh) / 2;
+          sh = img.width / boxAspect;
+          sy = (img.height - sh) / 2;
         }
-        ctx.drawImage(img, sx, sy, sw, sh, pipX, pipY, pipW, imageH);
+        ctx.drawImage(img.canvas, sx, sy, sw, sh, pipX, pipY, pipW, imageH);
       } else {
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(pipX, pipY, pipW, imageH);
@@ -416,16 +596,14 @@ export class CanvasBroadcastRenderer {
       ctx.textAlign = 'left';
     }
 
-    // Bottom gradient overlay for caption contrast
     const bottomGrad = ctx.createLinearGradient(pipX, pipY + imageH - 45, pipX, pipY + imageH);
     bottomGrad.addColorStop(0, 'rgba(2, 6, 23, 0)');
     bottomGrad.addColorStop(1, 'rgba(2, 6, 23, 0.9)');
     ctx.fillStyle = bottomGrad;
     ctx.fillRect(pipX, pipY + imageH - 45, pipW, 45);
+    ctx.restore();
 
-    ctx.restore(); // unclip image
-
-    // 4. Live / Topic Badge on top-left of PiP
+    // Live / Topic Badge on top-left of PiP
     if (slide.pipTag) {
       ctx.save();
       const tagText = slide.pipTag.toUpperCase();
@@ -436,33 +614,29 @@ export class CanvasBroadcastRenderer {
       const tagX = pipX + 10;
       const tagY = pipY + 10;
 
-      // Badge pill
       ctx.fillStyle = 'rgba(220, 38, 38, 0.95)';
       ctx.beginPath();
       ctx.roundRect(tagX, tagY, tagW, tagH, 4);
       ctx.fill();
 
-      // Blinking white live dot
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(tagX + 8, tagY + tagH / 2, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Badge label
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 10px monospace';
       ctx.fillText(tagText, tagX + 16, tagY + 14);
       ctx.restore();
     }
 
-    // 5. Lower Caption Bar
+    // Lower Caption Bar
     ctx.save();
     ctx.fillStyle = '#020617';
     ctx.beginPath();
     ctx.roundRect(pipX, pipY + imageH, pipW, captionH, [0, 0, radius, radius]);
     ctx.fill();
 
-    // Top border separating image and caption
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -470,7 +644,6 @@ export class CanvasBroadcastRenderer {
     ctx.lineTo(pipX + pipW, pipY + imageH);
     ctx.stroke();
 
-    // Caption Headline
     ctx.fillStyle = '#ffffff';
     ctx.font = `bold ${titleFontSize}px sans-serif`;
     const titleText = (slide.pipTitle || 'NOTIZIA').toUpperCase();
@@ -479,7 +652,6 @@ export class CanvasBroadcastRenderer {
       : pipY + imageH + captionH * 0.58;
     ctx.fillText(titleText, pipX + 14, titleY, pipW - 28);
 
-    // Caption Subtitle
     if (slide.pipSubtitle) {
       ctx.fillStyle = '#cbd5e1';
       ctx.font = `${subtitleFontSize}px sans-serif`;
@@ -514,35 +686,31 @@ export class CanvasBroadcastRenderer {
     const targetY = h - targetH;
     const targetX = anchorX - targetW / 2;
 
-    // Anchor portrait
     const anchorImg = this.getImage(activePhoto);
     if (anchorImg) {
-      // 1. Draw photorealistic presenter portrait with object-cover cropping matching AvatarRenderer
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(targetX, targetY, targetW, targetH, 18);
       ctx.clip();
-      const imgAspect = anchorImg.naturalWidth / anchorImg.naturalHeight;
+      const imgAspect = anchorImg.width / anchorImg.height;
       const boxAspect = targetW / targetH;
-      let sx = 0, sy = 0, sw = anchorImg.naturalWidth, sh = anchorImg.naturalHeight;
+      let sx = 0, sy = 0, sw = anchorImg.width, sh = anchorImg.height;
       if (imgAspect > boxAspect) {
-        sw = anchorImg.naturalHeight * boxAspect;
-        sx = (anchorImg.naturalWidth - sw) / 2;
+        sw = anchorImg.height * boxAspect;
+        sx = (anchorImg.width - sw) / 2;
       } else {
-        sh = anchorImg.naturalWidth / boxAspect;
-        sy = (anchorImg.naturalHeight - sh) / 2;
+        sh = anchorImg.width / boxAspect;
+        sy = (anchorImg.height - sh) / 2;
       }
-      ctx.drawImage(anchorImg, sx, sy, sw, sh, targetX, targetY, targetW, targetH);
+      ctx.drawImage(anchorImg.canvas, sx, sy, sw, sh, targetX, targetY, targetW, targetH);
       ctx.restore();
 
-      // Portrait border
       ctx.strokeStyle = 'rgba(71, 85, 105, 0.6)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(targetX, targetY, targetW, targetH, 18);
       ctx.stroke();
 
-      // 2. Synchronized dynamic mouth overlay matching AvatarRenderer
       const mc = resolveActiveMouthCoords(
         avatar.character,
         profile,
@@ -564,8 +732,6 @@ export class CanvasBroadcastRenderer {
           ctx.closePath();
         };
 
-        // Feathered mouth interior cavity
-        ctx.save();
         const cavityGrad = ctx.createRadialGradient(
           geom.mouthCenterX,
           geom.mouthCenterY - geom.mouthH * 0.1,
@@ -577,14 +743,10 @@ export class CanvasBroadcastRenderer {
         cavityGrad.addColorStop(0, 'rgba(58, 8, 16, 0.96)');
         cavityGrad.addColorStop(0.65, 'rgba(28, 3, 7, 0.96)');
         cavityGrad.addColorStop(1, 'rgba(10, 1, 3, 0.94)');
-        ctx.shadowColor = 'rgba(28, 6, 10, 0.45)';
-        ctx.shadowBlur = Math.max(0.6, (targetH / 1200) * 1.0);
         ctx.fillStyle = cavityGrad;
         buildMouthPath();
         ctx.fill();
-        ctx.restore();
 
-        // Natural upper teeth clipped strictly inside mouth cavity
         if (geom.showTeeth) {
           ctx.save();
           buildMouthPath();
@@ -606,7 +768,6 @@ export class CanvasBroadcastRenderer {
           ctx.restore();
         }
 
-        // Subtle soft lip shadow contours blending into portrait lips
         ctx.lineCap = 'round';
         ctx.strokeStyle = 'rgba(110, 34, 44, 0.68)';
         ctx.lineWidth = geom.upperStrokeW;
@@ -625,7 +786,6 @@ export class CanvasBroadcastRenderer {
         ctx.restore();
       }
 
-      // 3. Television Anchor Studio Countertop Desk Overlay
       const deskY = h - 55;
       const deskH = 55;
       const deskGrad = ctx.createLinearGradient(0, deskY, 0, h);
@@ -634,7 +794,6 @@ export class CanvasBroadcastRenderer {
       ctx.fillStyle = deskGrad;
       ctx.fillRect(targetX, deskY, targetW, deskH);
 
-      // Glowing desk edge
       const edgeGrad = ctx.createLinearGradient(targetX, 0, targetX + targetW, 0);
       edgeGrad.addColorStop(0, 'rgba(56, 189, 248, 0.1)');
       edgeGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.9)');
@@ -663,7 +822,6 @@ export class CanvasBroadcastRenderer {
     const barH = 120;
 
     ctx.save();
-    // Glassy dark backdrop with crisp borders
     ctx.fillStyle = 'rgba(2, 6, 23, 0.95)';
     ctx.strokeStyle = broadcast.primaryColor || '#e11d48';
     ctx.lineWidth = 3.5;
@@ -673,13 +831,11 @@ export class CanvasBroadcastRenderer {
     ctx.fill();
     ctx.stroke();
 
-    // Top primary accent stripe
     ctx.fillStyle = broadcast.primaryColor || '#e11d48';
     ctx.beginPath();
     ctx.roundRect(barX, barY, barW, 5, [14, 14, 0, 0]);
     ctx.fill();
 
-    // Category Badge
     ctx.fillStyle = broadcast.primaryColor || '#e11d48';
     ctx.beginPath();
     ctx.roundRect(barX + 20, barY + 14, 160, 26, 6);
@@ -689,17 +845,14 @@ export class CanvasBroadcastRenderer {
     ctx.font = 'bold 13px monospace';
     ctx.fillText(slide.category || 'NOTIZIA', barX + 30, barY + 32);
 
-    // Live studio detail tag
     ctx.fillStyle = '#94a3b8';
     ctx.font = 'bold 13px monospace';
     ctx.fillText('• EDIZIONE SPECIALE', barX + 195, barY + 32);
 
-    // Main Headline (Gigantic, High Impact, Highly Legible in export)
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 34px sans-serif';
     ctx.fillText(slide.headline || '', barX + 20, barY + 74, barW - 40);
 
-    // Sub-Headline (Clear, readable contrast)
     if (slide.subHeadline) {
       ctx.fillStyle = '#cbd5e1';
       ctx.font = 'bold 20px sans-serif';
@@ -718,7 +871,6 @@ export class CanvasBroadcastRenderer {
   ) {
     if (!broadcast.showTicker) return;
 
-    // Enormous, tall ticker banner for crystal-clear readability
     const tickerY = h - 68;
     const tickerH = 58;
 
@@ -726,7 +878,6 @@ export class CanvasBroadcastRenderer {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.98)';
     ctx.fillRect(0, tickerY, w, tickerH);
 
-    // Ticker Tag
     ctx.fillStyle = broadcast.primaryColor || '#e11d48';
     ctx.fillRect(0, tickerY, 170, tickerH);
 
@@ -734,13 +885,16 @@ export class CanvasBroadcastRenderer {
     ctx.font = '900 18px monospace';
     ctx.fillText('FLASH NEWS', 22, tickerY + 36);
 
-    // Marquee text in massive 24px bold monospace
     const fullText = (broadcast.tickerItems || []).join('    •    ');
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 24px monospace';
 
-    const textWidth = ctx.measureText(fullText).width;
-    const speed = 80; // px per second
+    if (fullText !== this.cachedTickerText || this.cachedTickerWidth <= 0) {
+      this.cachedTickerText = fullText;
+      this.cachedTickerWidth = Math.max(100, ctx.measureText(fullText).width);
+    }
+    const textWidth = this.cachedTickerWidth;
+    const speed = 80;
     const offsetX = (elapsedSec * speed) % (textWidth + 350);
 
     ctx.save();
@@ -759,10 +913,10 @@ export class CanvasBroadcastRenderer {
     ctx: CanvasRenderingContext2D,
     w: number,
     _h: number,
-    broadcast: BroadcastSettings
+    broadcast: BroadcastSettings,
+    timeMs: number
   ) {
     ctx.save();
-    // Channel Bug
     ctx.fillStyle = broadcast.primaryColor || '#e11d48';
     ctx.beginPath();
     ctx.roundRect(40, 26, 115, 34, 8);
@@ -772,13 +926,11 @@ export class CanvasBroadcastRenderer {
     ctx.font = 'bold 16px monospace';
     ctx.fillText(broadcast.channelLogoText || 'TG24', 52, 49);
 
-    // Live red dot
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(138, 43, 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Channel name tag
     ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
     ctx.beginPath();
     ctx.roundRect(165, 26, 175, 34, 8);
@@ -788,9 +940,12 @@ export class CanvasBroadcastRenderer {
     ctx.font = 'bold 13px sans-serif';
     ctx.fillText(broadcast.channelName || 'TG NOTIZIE', 178, 48);
 
-    // Clock
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('it-IT');
+    const sec = Math.floor(timeMs / 1000);
+    if (sec !== this.lastClockSec) {
+      this.lastClockSec = sec;
+      this.cachedClockStr = new Date().toLocaleTimeString('it-IT');
+    }
+
     ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
     ctx.beginPath();
     ctx.roundRect(w - 150, 26, 110, 34, 8);
@@ -798,7 +953,7 @@ export class CanvasBroadcastRenderer {
 
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 15px monospace';
-    ctx.fillText(timeStr, w - 138, 49);
+    ctx.fillText(this.cachedClockStr, w - 138, 49);
 
     ctx.restore();
   }
@@ -812,18 +967,15 @@ export class CanvasBroadcastRenderer {
     creditsElapsedSec: number
   ) {
     ctx.save();
-    // Solid deep black backdrop
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle ambient glow in center
     const bgGrad = ctx.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, 520);
     bgGrad.addColorStop(0, 'rgba(30, 41, 59, 0.45)');
     bgGrad.addColorStop(1, 'rgba(0, 0, 0, 0.98)');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // Font size configurations
     const isExtraLarge = credits.fontSize === 'extra_large';
     const isNormal = credits.fontSize === 'normal';
 
@@ -838,13 +990,12 @@ export class CanvasBroadcastRenderer {
     const totalTravelDistance = h + totalContentHeight + 80;
     const scrollDuration = Math.max(10, credits.scrollDuration || 25);
     const crawlSpeed = totalTravelDistance / scrollDuration;
+    const clampedElapsed = Math.min(creditsElapsedSec, scrollDuration + 2);
 
-    // Smooth upward scrolling from below screen (h + 30) up past the top
-    const startY = h + 30 - creditsElapsedSec * crawlSpeed;
+    const startY = h + 30 - clampedElapsed * crawlSpeed;
 
     ctx.textAlign = 'center';
 
-    // Top persistent header bar with glowing live dot
     ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
     ctx.fillRect(0, 0, w, 44);
     ctx.strokeStyle = '#1e293b';
@@ -865,38 +1016,31 @@ export class CanvasBroadcastRenderer {
     ctx.fillText('TITOLI DI CODA • REGIA FINALE', 54, 26);
     ctx.textAlign = 'center';
 
-    // Separator bar in the crawl
     ctx.fillStyle = broadcast.primaryColor || '#e11d48';
     ctx.beginPath();
     ctx.roundRect(w / 2 - 60, startY - titleSize - 20, 120, 5, 3);
     ctx.fill();
 
-    // Main Channel Brand
     ctx.fillStyle = '#ffffff';
     ctx.font = `900 ${titleSize}px monospace`;
     ctx.fillText(broadcast.channelName || 'STUDIO TG 24', w / 2, startY);
 
-    // Header Title
     ctx.fillStyle = '#cbd5e1';
     ctx.font = `bold ${headerSize}px sans-serif`;
     ctx.fillText(credits.header || 'PRODUZIONE TELEVISIVA & REGIA', w / 2, startY + headerSize + 18);
 
-    // Sub-header
     if (credits.subHeader) {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '16px sans-serif';
       ctx.fillText(credits.subHeader, w / 2, startY + headerSize + 46);
     }
 
-    // List of Credit Items
     let currY = startY + titleSize + headerSize + 90;
     for (const item of items) {
-      // Role with primary color accent
       ctx.fillStyle = broadcast.primaryColor || '#fb7185';
       ctx.font = `bold ${roleSize}px monospace`;
       ctx.fillText(item.role.toUpperCase(), w / 2, currY);
 
-      // Person Name
       ctx.fillStyle = '#ffffff';
       ctx.font = `bold ${nameSize}px sans-serif`;
       ctx.fillText(item.name, w / 2, currY + nameSize + 4);
@@ -904,7 +1048,6 @@ export class CanvasBroadcastRenderer {
       currY += itemGap;
     }
 
-    // Technology and Copyright footer in the crawl
     currY += 40;
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1;

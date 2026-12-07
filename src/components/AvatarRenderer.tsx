@@ -16,6 +16,7 @@ interface AvatarRendererProps {
   isPlaying?: boolean;
   className?: string;
   showDesk?: boolean;
+  pauseDomAnimation?: boolean;
 }
 
 export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
@@ -29,6 +30,7 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   mouthRange = 1.0,
   className = '',
   showDesk = true,
+  pauseDomAnimation = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const mouthGroupRef = useRef<SVGGElement>(null);
@@ -57,6 +59,10 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
   mouthRangeRef.current = mouthRange;
 
   useEffect(() => {
+    if (pauseDomAnimation) {
+      return;
+    }
+
     const loop = () => {
       const mc = activeMouthCoordsRef.current;
       // 1. Update lip sync from audio engine
@@ -116,9 +122,10 @@ export const AvatarRenderer: React.FC<AvatarRendererProps> = ({
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
       }
     };
-  }, []);
+  }, [pauseDomAnimation]);
 
   // Horizontal position alignment
   let posClass = 'justify-center items-end';

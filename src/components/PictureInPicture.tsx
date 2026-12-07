@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { PipPosition } from '../types/news';
 import { Upload, Camera } from 'lucide-react';
+import { optimizeUploadedImage } from '../utils/imageOptimizer';
 
 interface PictureInPictureProps {
   show: boolean;
@@ -27,15 +28,16 @@ export const PictureInPicture: React.FC<PictureInPictureProps> = ({
 
   if (!show) return null;
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file && onUploadImage) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        onUploadImage(dataUrl);
-      };
-      reader.readAsDataURL(file);
+      try {
+        const dataUrl = await optimizeUploadedImage(file, 960, 720, 0.88);
+        if (dataUrl) onUploadImage(dataUrl);
+      } catch (err) {
+        console.warn('PiP overlay upload error:', err);
+      }
     }
   };
 

@@ -138,6 +138,7 @@ app.post('/api/tts/generate', async (req, res) => {
               'User-Agent':
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             },
+            signal: AbortSignal.timeout(7000),
           });
           const ct = (response.headers.get('content-type') || '').toLowerCase();
           if (response.ok && (ct.includes('audio') || ct.includes('mpeg') || ct.includes('octet-stream'))) {
